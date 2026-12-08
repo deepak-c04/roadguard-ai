@@ -22,6 +22,40 @@ await page.route('**/*', async route => {
 const response = await page.goto(base, { waitUntil: 'networkidle' })
 const privacy = page.locator('.hosted-demo-notice')
 await privacy.waitFor({ state: 'visible' })
+const featureNames = [
+  'Accident report intake', 'Six-agent analysis', 'Police verify / reject',
+  'Traffic map', 'Alternative routes', 'Alert channels', 'Incident resolution',
+  'Duplicate assistance', 'Incident records / API',
+]
+const featureCards = page.locator('.feature-card')
+if (await featureCards.count() !== featureNames.length) throw new Error(`Expected ${featureNames.length} visible feature cards, got ${await featureCards.count()}`)
+for (const name of featureNames) {
+  const card = featureCards.filter({ has: page.getByText(name, { exact: true }) })
+  if (await card.count() !== 1 || !(await card.isVisible())) throw new Error(`Feature is missing or hidden: ${name}`)
+  if (!(await card.locator('button').isVisible())) throw new Error(`Feature has no visible navigation/status action: ${name}`)
+}
+if (!(await featureCards.filter({ hasText: 'schematic; it is not Google imagery or live traffic' }).count())) throw new Error('Map card does not explain that the fallback is schematic')
+await featureCards.filter({ has: page.getByText('Accident report intake', { exact: true }) }).getByRole('button').click()
+await page.getByText('Hosted intake is disabled. Use the built-in synthetic demo only.').waitFor({ state: 'visible' })
+const featureTargets = [
+  ['Six-agent analysis', '#police-dashboard'], ['Police verify / reject', '#police-review'],
+  ['Traffic map', '#incident-map'], ['Alternative routes', '#incident-map'],
+  ['Alert channels', '#alert-approvals'], ['Incident resolution', '#police-dashboard'],
+]
+for (const [name, selector] of featureTargets) {
+  const card = featureCards.filter({ has: page.getByText(name, { exact: true }) })
+  await card.getByRole('button').click()
+  await page.waitForFunction(target => {
+    const element = document.querySelector(target)
+    const rect = element?.getBoundingClientRect()
+    return !!rect && rect.bottom > 0 && rect.top < innerHeight
+  }, selector)
+}
+await featureCards.filter({ has: page.getByText('Duplicate assistance', { exact: true }) }).getByRole('button').click()
+await page.getByText('Hosted intake is disabled. Use the built-in synthetic demo only.').waitFor({ state: 'visible' })
+const recordsResponse = page.waitForResponse(response => response.url().endsWith('/api/incidents') && response.request().method() === 'GET')
+await featureCards.filter({ has: page.getByText('Incident records / API', { exact: true }) }).getByRole('button').click()
+if ((await recordsResponse).status() !== 200) throw new Error('Incident records refresh did not reach the local smoke API')
 const privacyText = await privacy.innerText()
 if (!privacyText.includes('synthetic-demo only') || !privacyText.includes('logs prompts and outputs')) throw new Error('Hosted privacy disclosure missing')
 const reportButton = page.getByRole('button', { name: /Report intake disabled/ }).first()
@@ -91,6 +125,7 @@ if (deniedExternalOrigins.length) throw new Error(`External requests were attemp
 
 console.log(JSON.stringify({
   status: response.status(), title: await page.title(), hostedDisclosure: true,
+  visibleFeatureCards: featureNames,
   reportButtonDisabled: await reportButton.isDisabled(), reportApiStatus: reportResponse.status,
   specialists: specialistSteps.map(step => step.agent), aiAdapter: 'mocked; trace labels simulation',
   databaseAdapter: 'in-memory mock; trace labels simulation', approvalPublished: approval.published,

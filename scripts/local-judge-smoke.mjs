@@ -116,6 +116,10 @@ try {
     { http: mapResponse.status(), state: mapError.detail, browserMapSource: 'schematic fallback' })
 
   await page.getByRole('button', { name: /Agent team/ }).click()
+  await page.waitForFunction(() => {
+    const top = document.querySelector('#agent-team')?.getBoundingClientRect().top
+    return top !== undefined && top >= 0 && top < innerHeight
+  })
   const teamTop = await page.locator('#agent-team').evaluate(element => Math.round(element.getBoundingClientRect().top))
   add('9. Agent-team navigation', teamTop >= 0 && teamTop < 960, { sectionTopAfterNavigation: teamTop })
 
