@@ -13,7 +13,7 @@
 
 ## Validation
 
-- Tested source commit: `d8e9b6a79fd3762ac0bacf02b4067529013de428` on `feat/vercel-neon-free-adapter` (recording and documentation do not change application source).
+- Tested source commit: `12c4f5edd08e4185b30ee0ea8461188e893f3fee` on `feat/vercel-neon-free-adapter` (subsequent commit contains only this submission-hash correction).
 - `npm run build` — passed after revision-binding changes; Vite 8.4.1 produced the client bundle.
 - `.venv/bin/python -m unittest discover -s backend/tests -v` — 45 tests passed (11 workflow + 16 serverless-adapter + 18 adversarial/race scenarios).
 - `.venv/bin/python -m compileall -q backend app.py scripts/hosted-mode-smoke-server.py scripts/demo-recording-server.py`, `python3 -m json.tool vercel.json`, `node --check scripts/hosted-mode-smoke.mjs`, `node --check scripts/record-demo-video.mjs`, and `git diff --check` — passed.
