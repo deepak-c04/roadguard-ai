@@ -1,6 +1,5 @@
 # RoadGuard AI
-
-RoadGuard AI is an original, local-first MVP for coordinating incident reports. It gives a public report a bounded six-specialist review, records each handoff and its evidence provenance, and requests Google Routes only after authorized traffic-police verification, explicit confirmation of the reported map pin, and a supplied destination. Public alert drafts stay behind a successful safety review and authorized human approval. Authorized traffic police can verify or reject a report; rejection clears routes and prior approvals and is recorded against the report revision. Synthetic incidents and four simulated delivery channels make the interaction demonstrable without pretending an external service acted.
+**Problem:** Accident reports are fragmented and unverified. **Solution:** Six evidence-tracing agents coordinate response, with police verification before routes and human approval before official alerts.
 
 ## Problem statement
 
