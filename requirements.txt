@@ -1,8 +1,8 @@
-# Vercel runtime requirements. Google ADK stays in backend/requirements.txt for
-# the local Gemini adapter; hosted inference uses Vercel AI Gateway over HTTP.
+# Vercel runtime requirements. Google ADK and Firebase Admin stay in
+# backend/requirements.txt for the full local app; hosted inference uses the
+# pinned Vercel AI Gateway and primary persistence uses Neon Postgres.
 fastapi>=0.115,<1
 pydantic>=2.10,<3
 httpx>=0.28,<1
 python-dotenv>=1.0,<2
-firebase-admin>=6.6,<8
 psycopg[binary]>=3.2,<4
