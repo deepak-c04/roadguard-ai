@@ -41,6 +41,14 @@ Open http://127.0.0.1:15173. Use **Report Accident** for an explicitly synthetic
 
 The top of the operator console shows nine feature cards: report intake, six-agent analysis, police verify/reject, traffic map, alternative routes, alert channels, incident resolution, duplicate assistance, and incident records/API. Each card shows the current environment state and opens its related controls or explains why the action is unavailable. The board distinguishes configured-but-unverified services from unavailable services, shows the reason when AI work failed, labels the map fallback as a schematic, and keeps route and police gates visible. Hosted mode disables public report intake and accepts only its built-in synthetic demo sample. Alert previews never dispatch to external channels.
 
+## Optional local Ollama inference
+
+For an opt-in local inference with the built-in sample, install Ollama and the pinned `qwen3.5:9b` model, confirm it is listening on loopback with `ollama list`, and set `ROADGUARD_LOCAL_OLLAMA_ENABLED=true` in the backend `.env`. The app calls only `http://127.0.0.1:11434/api/chat`; it ignores proxy variables, follows no redirects, and does not support a configurable remote Ollama URL. Keep Ollama bound to `127.0.0.1` (its default); do not expose port 11434 to a network. The official local API accepts a JSON schema in `format` and documents loopback as the default bind address ([chat API](https://docs.ollama.com/api/chat), [structured outputs](https://docs.ollama.com/capabilities/structured-outputs), [local FAQ](https://docs.ollama.com/faq)).
+
+This opt-in sends only the exact bundled synthetic report and makes exactly one bounded inference for Accident Report Analyzer. The other five specialist handoffs stay clearly labeled deterministic follow-ups. The model output must cite registered evidence IDs and keep `needs_review=true`; a timeout, invalid response, unsupported citation, or other failure stops downstream work without retry or remote fallback. Police verification, route requests, public report intake and alert dispatch are not enabled by this local AI option. Vercel/hosted mode ignores it.
+
+Observed on 2026-12-08: one real loopback request was made for the built-in synthetic fixture. It failed with a `RuntimeError`; the trace records one attempt, no retry/provider fallback, and that downstream work was not attempted. A successful local model result is not verified. The existing 3:11 MP4 predates this adapter and shows the deterministic demo only; a replacement capture was not produced after the failure.
+
 ## Credentials and service setup
 
 All credentials stay server-side. Never put service credentials in `VITE_*` variables or paste secret values into a chat, issue, commit, or browser console. The checked-in `.env.example` contains variable names only; keep the real `.env` untracked.
@@ -48,6 +56,7 @@ All credentials stay server-side. Never put service credentials in `VITE_*` vari
 Set the following locally in `.env` when you are ready:
 
 - `GEMINI_API_KEY`: Gemini key for server-side Google ADK agents. If your setup uses `GOOGLE_API_KEY`, the backend accepts that name too.
+- `ROADGUARD_LOCAL_OLLAMA_ENABLED`: optional `true` to allow the one-call, loopback-only `qwen3.5:9b` path for the built-in synthetic demo fixture. It is ignored in hosted mode.
 - `GOOGLE_MAPS_API_KEY`: server-side Google Routes API key, restricted to Routes API and Maps Static API with a suitable server/IP restriction. The frontend never sees it.
 - `FIREBASE_PROJECT_ID`: Firebase project ID.
 - `FIREBASE_WEB_API_KEY`: Firebase project's Web API key, used only by FastAPI to exchange an operator email/password for a short-lived Firebase ID token. Configure Firebase email/password sign-in and restrict the key to Firebase Authentication APIs.
@@ -84,7 +93,7 @@ npm run build
 .venv/bin/python -m unittest discover -s backend/tests -v
 ```
 
-The suite combines 16 workflow checks, 18 serverless-adapter checks and 18 synthetic adversarial/race checks (52 total). It covers Firebase login gating, traffic-police-only rejection, no-secret/no-network behavior, request-scoped Vercel OIDC, fixed model/provider routing and output bounds, synthetic-only hosted AI, exclusion of Google ADK from Vercel runtime dependencies and the hosted demo path, no-retry/no-fallback handling when the pinned route fails, database migration/error fail-closed behavior, shared quota logic, evidence provenance, duplicate intake under concurrency, route response freshness, timeout handling, idempotent actions, approval bypass and report/evidence revision binding. External-service boundaries are mocked in the automated suite; the separate hosted synthetic request failed at its first AI handoff.
+The suite combines 19 workflow checks, 18 serverless-adapter checks, 18 synthetic adversarial/race checks and 7 local Ollama adapter checks (62 total). It covers Firebase login gating, traffic-police-only rejection, no-secret/no-network behavior, request-scoped Vercel OIDC, fixed model/provider routing and output bounds, synthetic-only hosted AI, exclusion of Google ADK from Vercel runtime dependencies and the hosted demo path, no-retry/no-fallback handling when a provider fails, local loopback and exact-fixture enforcement, database migration/error fail-closed behavior, shared quota logic, evidence provenance, duplicate intake under concurrency, route response freshness, timeout handling, idempotent actions, approval bypass and report/evidence revision binding. External-service boundaries are mocked in the automated suite. One separate hosted synthetic request and one real local Ollama request each failed closed at the first AI handoff; neither is counted as a successful inference.
 
 ### Local judge walkthrough
 
@@ -93,7 +102,7 @@ For an isolated browser run, start FastAPI with a fresh local SQLite file and no
 **Terminal 1 — API**
 
 ```bash
-ROADGUARD_DB_PATH=work/judge-flow.sqlite3 ROADGUARD_CORS_ORIGINS=http://127.0.0.1:15174 .venv/bin/uvicorn backend.main:app --host 127.0.0.1 --port 18741
+ROADGUARD_LOCAL_OLLAMA_ENABLED=false ROADGUARD_DB_PATH=work/judge-flow.sqlite3 ROADGUARD_CORS_ORIGINS=http://127.0.0.1:15174 .venv/bin/uvicorn backend.main:app --host 127.0.0.1 --port 18741
 ```
 
 **Terminal 2 — UI**
@@ -147,7 +156,7 @@ Exact duplicate detection uses normalized full-report equality within a 15-minut
 2. **0:25–1:15:** Click **Run demo flow**. Expand the timeline to show plan/input/output/observation, then scroll all six specialists. Point out the blocked route gate because the report has no authorized verification or confirmed pin.
 3. **1:15–1:55:** Show the Firebase-disabled verification panel and explicit **Confirm reported pin** checkbox. Click **Review & approve** on the synthetic case, then **Resolve**. The demo approval is recorded as simulated; nothing is sent.
 4. **1:55–2:35:** Run `.venv/bin/python -m unittest backend.tests.test_adversarial_scenarios -v`; summarize the 18 passing hostile/race cases and their named blocked decision traces.
-5. **2:35–3:00:** Report the 52-test backend pass and successful production UI/API deployment. Clarify that the single hosted synthetic AI request failed closed at its first handoff; Google APIs and alert dispatch are unavailable.
+5. **2:35–3:00:** Report the 62-test backend pass and successful production UI/API deployment. Clarify that the single hosted and single local synthetic AI requests both failed closed at their first handoff; Google APIs and alert dispatch are unavailable.
 
 **Evidence-backed differentiators:**
 
@@ -161,7 +170,7 @@ Exact duplicate detection uses normalized full-report equality within a 15-minut
 - *Is this connected to real traffic or alerts?* No. The UI/API is deployed, but there are no configured Google/Firebase credentials, live traffic feed, or alert publisher. The hosted synthetic AI request failed closed. Four alert cards are simulation previews.
 - *How does it handle conflicting or fabricated evidence?* Conflicting reports remain separate unverified claims; exact duplicates within 15 minutes are not counted twice; unknown evidence IDs stop downstream decisions. Only authorized police verification and pin confirmation can unlock route requests, and an authorized human review is required before an incident alert can be approved.
 
-**Limitations:** Hosted UI/API is deployed, but hosted AI has not succeeded: one synthetic request failed at the first Gateway handoff and downstream agents stopped. Google Maps/Routes, Firebase and Gemini credentials are not configured; there is no independent traffic feed or alert dispatch. Duplicate matching is exact normalized equality within 15 minutes, not fuzzy clustering. Source-ID validation checks provenance references but cannot guarantee every model sentence is semantically true; human review remains necessary. Current route acceptance is limited to a successful live API response; local tests use mocks.
+**Limitations:** Hosted UI/API is deployed, but hosted AI has not succeeded: one synthetic request failed at the first Gateway handoff and downstream agents stopped. The one opt-in local Ollama inference also failed closed; no successful AI result is verified. Google Maps/Routes, Firebase and Gemini credentials are not configured; there is no independent traffic feed or alert dispatch. Duplicate matching is exact normalized equality within 15 minutes, not fuzzy clustering. Source-ID validation checks provenance references but cannot guarantee every model sentence is semantically true; human review remains necessary. Current route acceptance is limited to a successful live API response; automated tests use mocks.
 
 ### Hosted-mode browser smoke (local mocks)
 
@@ -185,7 +194,7 @@ Verified result: page HTTP 200; hosted NVIDIA prompt/output disclosure visible; 
 
 This targeted local browser pass checks the operator workflow at 1440 px and 390 px using the credential-cleared local mock server. Start `.venv/bin/python scripts/hosted-mode-smoke-server.py`, then run `node scripts/accessibility-smoke.mjs`. It uses keyboard Tab/Enter/Shift+Tab/Escape for mobile drawer open/close and focus return, synthetic incident selection, review/approval and resolution. It checks visible focus on menu, primary action, incident row, approval and resolve controls; sample text contrast ratios; and horizontal overflow. Measured text ratios were 5.66:1 for the command navigation label, 6.11:1 for the page description, 5.40:1 for the authority note, 7.76:1 for pin confirmation, 8.85:1 for the approval button and 8.05:1 for resolve at both tested widths. Primary action and alert-approval keyboard focus also outlines their containing action row in teal, so the focus treatment remains visible over the filled buttons. Both viewports measured equal document and viewport widths, with zero browser errors and zero non-local origins. The run confirmed the Firebase verification input, pin confirmation and verify action remain disabled without Firebase configuration; the accessible control name is present. This is a focused sample, not a full WCAG conformance audit. It exercises only synthetic incidents and local mocked AI/persistence; it does not send a real alert or call external services.
 
-The 3:11 desktop walkthrough is [outputs/roadguard-demo.mp4](outputs/roadguard-demo.mp4). It was recorded from source commit `a8b845e97a6a2ad9941ab28f7d0741b56beb5cb2` using only the local credential-cleared server and synthetic data. It shows duplicate-report replay, all six specialist traces, the police-verification route gate, simulation-only approval and resolution, and honest unavailable-service status. The later backend evidence-revision audit is covered by tests; it is not demonstrated in the footage. The video contains no live model, Maps, Firebase, traffic, alert, or hosted request. The 390 px phone layout was separately checked in the browser smoke run.
+The 3:11 desktop walkthrough is [outputs/roadguard-demo.mp4](outputs/roadguard-demo.mp4). It was recorded from source commit `a8b845e97a6a2ad9941ab28f7d0741b56beb5cb2` using only the local credential-cleared server and synthetic data. It shows duplicate-report replay, all six specialist traces, the police-verification route gate, simulation-only approval and resolution, and honest unavailable-service status. The later backend evidence-revision audit and local Ollama adapter are not demonstrated in the footage. It contains no live model, Maps, Firebase, traffic, alert, or hosted request. The 390 px phone layout was separately checked in the browser smoke run. A later single Ollama request failed closed; the attempted replacement recording was not finalized, and the existing MP4 remains historical.
 
 To reproduce the recording (requires the local Python/npm dependencies, Playwright Chromium, Chrome at `/Applications/Google Chrome.app`, and `ffmpeg`), run these in separate terminals:
 
@@ -212,7 +221,7 @@ Hosted AI accepts only the fixed built-in synthetic accident fixture. The runtim
 
 Service status in hosting: Firebase Auth/Firestore, Gemini, Google Maps/Routes are not configured or verified. Police verification and resolution actions stay fail-closed without Firebase. Route requests remain gated by authorized officer verification, explicit confirmation of the reported pin, and an explicit destination. Public report intake returns 403. The four alert channels remain simulations and no external publisher exists.
 
-Local verification on source commit `219031f`: 52 backend tests, `npm run build`, 18/18 local judge browser checks, local hosted-mode mock smoke, and desktop/mobile keyboard accessibility smoke all passed. These mocks make no external calls. The feature-board deployment is Vercel production deployment `dpl_2DcBjgq7bPvmDSBxgJqBFNUovr8Y`, created from final branch tree `ad0f98d`. Anonymous production checks returned 200 for `/`, `/api/health`, and `/api/incidents`; a valid synthetic `POST /api/reports` returned 403. A read-only production browser smoke found all nine feature cards at 1440 px and 390 px, no page errors or external origins, and did not start the AI workflow or call the map endpoint.
+Local verification on the current feature source includes 62 backend tests and `npm run build`; see `SUBMISSION.md` for the final commit and rerun evidence. Browser mocks make no external calls. The feature-board deployment is Vercel production deployment `dpl_2DcBjgq7bPvmDSBxgJqBFNUovr8Y`, created from final branch tree `ad0f98d`. Anonymous production checks returned 200 for `/`, `/api/health`, and `/api/incidents`; a valid synthetic `POST /api/reports` returned 403. A read-only production browser smoke found all nine feature cards at 1440 px and 390 px, no page errors or external origins, and did not start the AI workflow or call the map endpoint.
 
 Runtime environment names: `DATABASE_URL` (required Neon URL); `ROADGUARD_AI_GATEWAY_FREE_ROUTE_CONFIRMED=true` (explicit gate, currently configured); optional `FIREBASE_PROJECT_ID` and `FIREBASE_SERVICE_ACCOUNT_JSON`; optional backend-only `GOOGLE_MAPS_API_KEY`; and `ROADGUARD_CORS_ORIGINS`. Leave `GEMINI_API_KEY` unset on Vercel; Google ADK remains in `backend/requirements.txt` for local Gemini use and is excluded from the smaller serverless dependency set. Never paste secrets into chat or commit them.
 

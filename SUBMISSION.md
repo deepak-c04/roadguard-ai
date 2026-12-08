@@ -13,18 +13,20 @@
 
 ## Validation
 
-- Tested source commit: `219031f926cbcef903abd2b7eec418df45def90c` on `feat/vercel-neon-free-adapter`.
-- `.venv/bin/python -m unittest discover -s backend/tests` — 52 tests passed (16 workflow + 18 serverless-adapter + 18 adversarial/race scenarios). Added request-scoped Vercel OIDC token tests prove the runtime header enables only the fixed route and never appears in response or prompt content.
+- Tested source commit: `cab19566dda49d26c11046348e667ea812dac954` on `feat/vercel-neon-free-adapter`.
+- `.venv/bin/python -m unittest discover -s backend/tests -v` — 62 tests passed (19 workflow + 18 serverless-adapter + 18 adversarial/race + 7 local Ollama adapter tests). Added request-scoped Vercel OIDC token tests prove the runtime header enables only the fixed route and never appears in response or prompt content.
 - `npm run build` — passed; TypeScript and Vite 8.4.1 produced the client bundle.
 - `.venv/bin/python -m compileall -q backend app.py scripts/hosted-mode-smoke-server.py`, JSON validation, Node syntax checks for hosted/accessibility smoke scripts, `git diff --check`, and credential-pattern/ignored-env checks — passed.
 - `npm run smoke:judge` with local Vite/FastAPI/SQLite servers and cloud credentials cleared — all 18 checks passed. The browser exercised report validation/intake, duplicate handling, six specialist traces, route gate, map fallback, unauthorized police/approval controls, simulation-only approval/resolution, and replay. It recorded zero external requests. The Agent team navigation check waits for smooth scrolling to finish before measuring visibility.
 - `node scripts/hosted-mode-smoke.mjs` and `node scripts/accessibility-smoke.mjs` with `.venv/bin/python scripts/hosted-mode-smoke-server.py` — passed against local mocks. The status board rendered all nine feature cards with visible actions and schematic fallback explanation; hosted disclosure, disabled report input, API 403, six specialists, simulation-only approval and resolution were checked. Keyboard flow and focus return on Escape passed at 1440 px and 390 px, with zero browser errors, overflow or external requests. This is a focused accessibility check, not a WCAG conformance audit.
 - Initial hosted synthetic workflow test at [roadguard-ai-niat.vercel.app](https://roadguard-ai-niat.vercel.app): a built-in synthetic demo request returned 201, but the first pinned Gateway handoff failed with `RuntimeError`; all six steps were blocked, zero Routes calls occurred and no alert was published. No successful hosted inference is claimed.
 - Feature-board production deployment `dpl_2DcBjgq7bPvmDSBxgJqBFNUovr8Y` (source tree `ad0f98d`): anonymous root, `/api/health`, and `/api/incidents` returned 200; a valid synthetic public report returned 403. Read-only browser smoke found all nine feature cards at 1440 px and 390 px, zero page errors/external origins, and did not start AI inference or call the map endpoint.
-- Local recording: `.venv/bin/python scripts/demo-recording-server.py` plus `node scripts/record-demo-video.mjs` — synthetic report, duplicate replay, six-agent timeline, blocked route gate, simulation-only approval and resolution; zero page errors and zero non-local request origins.
+- Existing local recording: `.venv/bin/python scripts/demo-recording-server.py` plus `node scripts/record-demo-video.mjs` — synthetic report, duplicate replay, six-agent timeline, blocked route gate, simulation-only approval and resolution; zero page errors and zero non-local request origins. This 3:11 video predates the local Ollama adapter.
+- Local Ollama evidence: with the pinned model installed and listener on `127.0.0.1:11434`, exactly one real request was made for the exact bundled synthetic fixture. It failed with `RuntimeError`; the persisted trace records one call, no retry/fallback, and downstream work not attempted. No successful local inference is claimed. The attempted replacement video was not finalized; the existing MP4 remains historical.
+- After that failure, the 390 px local operator browser showed all nine feature cards, all six specialist traces, and `Local Ollama stopped · no fallback`; document width equaled viewport width, with zero page errors or external requests.
 - `ffprobe` — H.264, 1440×960, 25 fps, 191.28 seconds (3:11), 4,125,438 bytes; `ffmpeg -v error -i outputs/roadguard-demo.mp4 -f null -` — full-file decode passed. Start (00:00:02), middle (00:01:48) and end frames were extracted and visually inspected.
 
-Local tests use deterministic synthetic fixtures and mock external AI/database boundaries. The production smoke used only the built-in synthetic case; its Gateway request failed and triggered fail-closed handling, so it does not demonstrate successful hosted AI. The video was captured from source commit `a8b845e97a6a2ad9941ab28f7d0741b56beb5cb2`, before the backend-only revision-binding audit. It contains synthetic data and does not demonstrate hosted Vercel behavior or that later revision invalidation behavior.
+Local tests use deterministic synthetic fixtures and mock external AI/database boundaries. The production smoke used only the built-in synthetic case; its Gateway request failed and triggered fail-closed handling, so it does not demonstrate successful hosted AI. The video was captured from source commit `a8b845e97a6a2ad9941ab28f7d0741b56beb5cb2`, before the backend-only revision-binding audit and local Ollama adapter. It contains synthetic data and does not demonstrate hosted Vercel behavior or later revision invalidation behavior. The actual local Ollama attempt also failed, so the adapter's successful inference path remains unverified.
 
 
 ### Local judge-checklist improvements
@@ -51,7 +53,7 @@ RoadGuard AI turns fragmented accident reports into a traceable, human-governed 
 2. **0:25–1:15 — Run the synthetic case.** Select **Run demo flow**. Expand several timeline entries to show plan, input/output, observation and source ID. Scroll the six specialist handoffs; call out that the route gate blocks on absent police verification and no route was fabricated.
 3. **1:15–1:55 — Show human controls.** Point to the Firebase-disabled police-verification panel and the explicit reported-pin checkbox. Show that channels are simulated and a demo approval records no dispatch.
 4. **1:55–2:35 — Show the hostile cases.** Run `.venv/bin/python -m unittest backend.tests.test_adversarial_scenarios -v`. Summarize the conflicting-report, duplicate, stale-route, timeout, provenance-spoof and approval-bypass cases; their trace gates say what was blocked and why.
-5. **2:35–3:00 — Close with evidence and limits.** State the 52-test backend pass and successful production UI/API deployment. Clarify the one hosted synthetic AI request failed closed; Google credentials and alert dispatch are not configured.
+5. **2:35–3:00 — Close with evidence and limits.** State the 62-test backend pass and successful production UI/API deployment. Clarify that one hosted and one local synthetic AI request each failed closed; Google credentials and alert dispatch are not configured.
 
 ### Three evidence-backed differentiators
 
@@ -68,7 +70,7 @@ RoadGuard AI turns fragmented accident reports into a traceable, human-governed 
 
 ### Concise limitations
 
-No live Maps/Routes or Firebase credentials, independent traffic feed, or alert dispatch. Hosted AI inference is not working yet: the one synthetic request failed at its first Gateway handoff; no successful inference is claimed. Duplicate matching is exact normalized equality within 15 minutes, not fuzzy clustering. The evidence-ID gate validates source references, not the semantic truth of every model sentence. Routes are accepted only from a successful current API response; local demo/adversarial results use mocks.
+No live Maps/Routes or Firebase credentials, independent traffic feed, or alert dispatch. Hosted AI inference is not working yet: the one synthetic request failed at its first Gateway handoff. The opt-in local Ollama adapter also failed on its one allowed synthetic request. No successful inference is claimed. Duplicate matching is exact normalized equality within 15 minutes, not fuzzy clustering. The evidence-ID gate validates source references, not the semantic truth of every model sentence. Routes are accepted only from a successful current API response; local demo/adversarial results use mocks.
 
 ## Release status
 
