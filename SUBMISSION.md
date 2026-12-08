@@ -17,6 +17,7 @@
 - `.venv/bin/python -m unittest discover -s backend/tests -v` — 26 tests passed (11 existing workflow tests + 15 focused serverless-adapter tests).
 - `.venv/bin/python -m compileall -q backend app.py`, `python3 -m json.tool vercel.json`, and `git diff --check` — passed.
 - `node work/smoke.mjs` — desktop and 390 px browser flow passed; report intake, demo trace, review, approval, resolution; zero browser errors.
+- `node scripts/hosted-mode-smoke.mjs` with `.venv/bin/python scripts/hosted-mode-smoke-server.py` running — local `VERCEL=1` browser emulation passed. Hosted prompt/output disclosure visible; report control disabled; synthetic public report POST returned 403; six mocked handoffs rendered; 1440 px and 390 px layouts had no horizontal overflow; sixth handoff reachable at 390 px; zero page errors or non-local request origins. AI/database adapters were local mocks; no live service call.
 - `ffprobe outputs/roadguard-demo.mp4` — H.264, 1440×960, 208.88 seconds; full-file decode passed.
 
 The tests use deterministic simulation only in demo/test paths; adapter tests mock the external AI/DB boundaries and send no requests. The existing video is an automated recording of the local app from before this deployment-adapter branch; it contains synthetic data and does not show a hosted Vercel request.

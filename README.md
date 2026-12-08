@@ -79,6 +79,24 @@ npm run build
 
 The adapter suite adds 15 focused checks to the existing 11 local workflow checks (26 tests total after the final rerun). It covers no-secret/no-network behavior, fixed model/provider routing and output bounds, synthetic-only hosted AI, exclusion of Google ADK from Vercel runtime dependencies and the hosted demo path, no-retry/no-fallback handling when the pinned route fails, database migration/error fail-closed behavior, and shared quota logic. No live Neon or AI Gateway credentials are used in these tests.
 
+### Hosted-mode browser smoke (local mocks)
+
+This browser smoke emulates the Vercel `VERCEL=1` UI state on localhost. The ASGI harness clears service credentials, stubs AI generation and uses an in-memory persistence adapter; its trace labels both as simulations. It creates only the built-in synthetic incident and blocks browser requests to non-local origins. After `npm run build`, start two terminals:
+
+Terminal 1:
+
+```bash
+.venv/bin/python scripts/hosted-mode-smoke-server.py
+```
+
+Terminal 2:
+
+```bash
+node scripts/hosted-mode-smoke.mjs
+```
+
+Verified result: page HTTP 200; hosted NVIDIA prompt/output disclosure visible; report control disabled and public report API returned 403; all six specialist handoffs rendered and the sixth was reachable at 390 px; no horizontal overflow at 1440 px or 390 px; zero browser errors and zero non-local request origins. Screenshots are written to the ignored `work/hosted-mode-smoke/desktop.png` and `work/hosted-mode-smoke/mobile-390.png`. This is a local mock run, not a Vercel deployment or live Gateway/Neon call.
+
 The 3:29 desktop-only local app walkthrough is [outputs/roadguard-demo.mp4](outputs/roadguard-demo.mp4). The 390 px phone layout was separately checked in the browser smoke run. The video was decoded end to end and contains only synthetic records and simulation labels.
 
 ## Scope and release

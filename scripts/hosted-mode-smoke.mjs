@@ -1,0 +1,85 @@
+import fs from 'node:fs/promises'
+import { chromium } from 'playwright'
+
+const base = 'http://127.0.0.1:18732'
+const out = 'work/hosted-mode-smoke'
+await fs.mkdir(out, { recursive: true })
+const browser = await chromium.launch({ headless: true, executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' })
+const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, deviceScaleFactor: 1 })
+const pageErrors = []
+const deniedExternalOrigins = []
+page.on('pageerror', error => pageErrors.push(error.message))
+await page.route('**/*', async route => {
+  const url = new URL(route.request().url())
+  if (url.origin !== base) {
+    deniedExternalOrigins.push(url.origin)
+    await route.abort()
+    return
+  }
+  await route.continue()
+})
+
+const response = await page.goto(base, { waitUntil: 'networkidle' })
+const privacy = page.locator('.hosted-demo-notice')
+await privacy.waitFor({ state: 'visible' })
+const privacyText = await privacy.innerText()
+if (!privacyText.includes('synthetic-demo only') || !privacyText.includes('logs prompts and outputs')) throw new Error('Hosted privacy disclosure missing')
+const reportButton = page.getByRole('button', { name: /Report intake disabled/ }).first()
+if (!(await reportButton.isDisabled())) throw new Error('Hosted report button is not disabled')
+await page.getByRole('button', { name: 'Incident reports' }).click()
+await page.getByText('Hosted intake is disabled. Use the built-in synthetic demo only.').waitFor({ state: 'visible' })
+if (await page.locator('.report-modal').count()) throw new Error('Report modal opened in hosted mode')
+const reportResponse = await page.evaluate(async () => {
+  const result = await fetch('/api/reports', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title: 'Synthetic smoke report', location: 'Synthetic test junction', description: 'Synthetic browser smoke only.', lat: 17.4, lng: 78.4 }),
+  })
+  return { status: result.status, detail: (await result.json()).detail }
+})
+if (reportResponse.status !== 403) throw new Error(`Hosted report endpoint returned ${reportResponse.status}, expected 403`)
+
+await page.getByRole('button', { name: /Run demo flow/ }).click()
+await page.getByText('Two-vehicle collision', { exact: true }).first().waitFor({ timeout: 10000 })
+await page.getByText('DEMO SIMULATION', { exact: true }).waitFor({ state: 'visible' })
+const specialistNames = [
+  'Accident Report Analyzer', 'Verification Assistant', 'Traffic Impact Analyzer',
+  'Alternative Route Planner', 'Alert Coordinator', 'Incident Resolution Agent',
+]
+const trace = await page.locator('.timeline-step').evaluateAll(nodes => nodes.map(node => ({
+  agent: node.querySelector('.step-top b')?.textContent?.trim() ?? '',
+  kind: node.querySelector('.step-kind')?.textContent?.trim() ?? '',
+  text: node.innerText,
+})))
+const specialistSteps = trace.filter(step => step.kind === 'specialist handoff')
+for (const name of specialistNames) {
+  if (!specialistSteps.some(step => step.agent === name)) throw new Error(`Missing specialist in trace: ${name}`)
+}
+if (specialistSteps.length !== 6) throw new Error(`Expected six handoffs, saw ${specialistSteps.length}`)
+if (!specialistSteps.every(step => step.text.includes('Local deterministic AI adapter mock'))) throw new Error('AI mock was not clearly labeled in the trace')
+const persistenceTrace = trace.find(step => step.kind.startsWith('tool call · persist'))
+if (!persistenceTrace?.text.includes('Local in-memory persistence mock')) throw new Error('Database mock was not clearly labeled')
+const desktopWidth = await page.evaluate(() => ({ viewport: innerWidth, document: document.documentElement.scrollWidth }))
+if (desktopWidth.document > desktopWidth.viewport) throw new Error(`Desktop horizontal overflow: ${JSON.stringify(desktopWidth)}`)
+await page.screenshot({ path: `${out}/desktop.png`, fullPage: true })
+
+await page.setViewportSize({ width: 390, height: 844 })
+await page.waitForTimeout(150)
+const mobileWidth = await page.evaluate(() => ({ viewport: innerWidth, document: document.documentElement.scrollWidth }))
+if (mobileWidth.document > mobileWidth.viewport) throw new Error(`390px horizontal overflow: ${JSON.stringify(mobileWidth)}`)
+if (!(await page.locator('.hosted-demo-notice').isVisible())) throw new Error('Hosted privacy notice missing at mobile width')
+if (!(await page.locator('.workflow-panel').isVisible())) throw new Error('Specialist trace is not visible at mobile width')
+const lastSpecialistStep = page.locator('.timeline-step').filter({ has: page.locator('.step-top b', { hasText: 'Incident Resolution Agent' }) })
+await lastSpecialistStep.scrollIntoViewIfNeeded()
+if (!(await lastSpecialistStep.isVisible())) throw new Error('Sixth specialist is not reachable in the mobile trace')
+await page.screenshot({ path: `${out}/mobile-390.png`, fullPage: true })
+if (pageErrors.length) throw new Error(`Browser page errors: ${JSON.stringify(pageErrors)}`)
+if (deniedExternalOrigins.length) throw new Error(`External requests were attempted: ${JSON.stringify(deniedExternalOrigins)}`)
+
+console.log(JSON.stringify({
+  status: response.status(), title: await page.title(), hostedDisclosure: true,
+  reportButtonDisabled: await reportButton.isDisabled(), reportApiStatus: reportResponse.status,
+  specialists: specialistSteps.map(step => step.agent), aiAdapter: 'mocked; trace labels simulation',
+  databaseAdapter: 'in-memory mock; trace labels simulation', desktopWidth, mobileWidth,
+  pageErrors, deniedExternalOrigins, screenshots: [`${out}/desktop.png`, `${out}/mobile-390.png`],
+}, null, 2))
+await browser.close()
