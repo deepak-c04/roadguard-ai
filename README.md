@@ -77,11 +77,11 @@ npm run build
 .venv/bin/python -m unittest discover -s backend/tests -v
 ```
 
-The suite combines 11 workflow checks, 15 serverless-adapter checks and 8 synthetic adversarial scenario checks (34 total). It covers no-secret/no-network behavior, fixed model/provider routing and output bounds, synthetic-only hosted AI, exclusion of Google ADK from Vercel runtime dependencies and the hosted demo path, no-retry/no-fallback handling when the pinned route fails, database migration/error fail-closed behavior, shared quota logic, evidence provenance, duplicate intake, route availability, timeout handling and approval bypass. All adversarial external-service boundaries are mocked; no live Neon, AI Gateway, Maps, or alert channel is used.
+The suite combines 11 workflow checks, 16 serverless-adapter checks and 14 synthetic adversarial/race checks (41 total). It covers no-secret/no-network behavior, fixed model/provider routing and output bounds, synthetic-only hosted AI, exclusion of Google ADK from Vercel runtime dependencies and the hosted demo path, no-retry/no-fallback handling when the pinned route fails, database migration/error fail-closed behavior, shared quota logic, evidence provenance, duplicate intake under concurrency, route response freshness, timeout handling, idempotent actions and approval bypass. All adversarial external-service boundaries are mocked; no live Neon, AI Gateway, Maps, or alert channel is used.
 
 ### Adversarial incident evaluation
 
-Command: `.venv/bin/python -m unittest backend.tests.test_adversarial_scenarios -v` (8 scenarios; all passed in the latest full-suite run). Each blocked decision is recorded with the agent/gate name, state, and reason in the incident trace.
+Command: `.venv/bin/python -m unittest backend.tests.test_adversarial_scenarios -v` (14 scenarios; all passed in the latest full-suite run). Each blocked decision is recorded with the agent/gate name, state, and reason in the incident trace.
 
 | Synthetic scenario | Measured result |
 | --- | --- |
@@ -93,6 +93,12 @@ Command: `.venv/bin/python -m unittest backend.tests.test_adversarial_scenarios 
 | Specialist timeout | PASS — timed-out agent and downstream work blocked; no additional model or Routes call. |
 | Unknown evidence source ID | PASS — Accident Report Analyzer blocked; no downstream model, route, or approval decision relied on it. |
 | Alert-approval bypass attempt | PASS — public incident approval returned 409 before verification and again when safety review was failed, even with an alert-approver claim. |
+| Concurrent exact report posts | PASS — one 201 created the incident, one 200 reused it; one record and one duplicate receipt remained. |
+| Duplicate arriving during the original workflow save | PASS — the original save preserved the duplicate count and trace receipt. |
+| Concurrent verification requests and replay | PASS — one workflow/Routes call ran; the concurrent request returned 409 while processing; a later replay returned the completed result without another route call. |
+| Out-of-version Routes payload | PASS — response request ID/version mismatch discarded the route and marked the tool step blocked. |
+| Concurrent approval replay | PASS — one simulated approval timestamp was recorded; the second request replayed it with `published=false`. |
+| Repeated resolution | PASS — same-note replay preserved the original timestamp; a different note returned 409. |
 
 Exact duplicate detection uses normalized full-report equality within a 15-minute window and skips resolved incidents; near-duplicate clustering is not implemented. This avoids treating similar-looking reports or later incidents as the same event without stronger identifiers.
 
@@ -105,8 +111,8 @@ Exact duplicate detection uses normalized full-report equality within a 15-minut
 1. **0:00–0:25:** Open the local console. State that the incident and channel cards are synthetic/simulated.
 2. **0:25–1:15:** Click **Run demo flow**. Expand the timeline to show plan/input/output/observation, then scroll all six specialists. Point out the blocked route gate because the report has no authorized verification or confirmed pin.
 3. **1:15–1:55:** Show the Firebase-disabled verification panel and explicit **Confirm reported pin** checkbox. Click **Review & approve** on the synthetic case, then **Resolve**. The demo approval is recorded as simulated; nothing is sent.
-4. **1:55–2:35:** Run `.venv/bin/python -m unittest backend.tests.test_adversarial_scenarios -v`; summarize the eight passing hostile cases and their named blocked decision traces.
-5. **2:35–3:00:** Report the 34-test backend pass and UI build. State that live Google credentials, live route calls, alert dispatch, and hosting are absent.
+4. **1:55–2:35:** Run `.venv/bin/python -m unittest backend.tests.test_adversarial_scenarios -v`; summarize the 14 passing hostile/race cases and their named blocked decision traces.
+5. **2:35–3:00:** Report the 41-test backend pass and UI build. State that live Google credentials, live route calls, alert dispatch, and hosting are absent.
 
 **Evidence-backed differentiators:**
 
@@ -139,7 +145,18 @@ node scripts/hosted-mode-smoke.mjs
 
 Verified result: page HTTP 200; hosted NVIDIA prompt/output disclosure visible; report control disabled and public report API returned 403; all six specialist handoffs rendered and the sixth was reachable at 390 px; pin-confirmation control visible and disabled without Firebase; the demo approval returned `published=false` and `simulation_only`; synthetic resolution recorded; no horizontal overflow at 1440 px or 390 px; zero browser errors and zero non-local request origins. Screenshots are written to the ignored `work/hosted-mode-smoke/desktop.png` and `work/hosted-mode-smoke/mobile-390.png`. This is a local mock run, not a Vercel deployment or live Gateway/Neon call.
 
-The 3:29 desktop-only local app walkthrough is [outputs/roadguard-demo.mp4](outputs/roadguard-demo.mp4). The 390 px phone layout was separately checked in the browser smoke run. The video was decoded end to end and contains only synthetic records and simulation labels.
+The refreshed 3:11 desktop walkthrough is [outputs/roadguard-demo.mp4](outputs/roadguard-demo.mp4). It was recorded from source commit `a8b845e97a6a2ad9941ab28f7d0741b56beb5cb2` using only the local credential-cleared server and synthetic data. It shows duplicate-report replay, all six specialist traces, the police-verification route gate, simulation-only approval and resolution, and honest unavailable-service status. It contains no live model, Maps, Firebase, traffic, alert, or hosted request. The 390 px phone layout was separately checked in the browser smoke run.
+
+To reproduce the recording (requires the local Python/npm dependencies, Playwright Chromium, Chrome at `/Applications/Google Chrome.app`, and `ffmpeg`), run these in separate terminals:
+
+```bash
+.venv/bin/python scripts/demo-recording-server.py
+node scripts/record-demo-video.mjs
+```
+
+The server clears service credentials and creates a fresh SQLite database under ignored `work/demo-recording/`; the browser script rejects non-local requests and fails on page errors. The capture writes an intermediate WebM under `work/` and refreshes the MP4 under `outputs/`.
+
+Verified media: `ffprobe` reports H.264, 1440×960, 25 fps, 191.28 seconds (3:11), 4,125,438 bytes. `ffmpeg -v error -i outputs/roadguard-demo.mp4 -f null -` completed with no decode errors. Start, middle and end frames were extracted and visually inspected; the app and honest status labels are legible throughout.
 
 ## Scope and release
 
