@@ -121,6 +121,38 @@ class ServerlessAdapterTests(unittest.TestCase):
         self.assertLessEqual(len(observed["body"]["messages"][0]["content"]), integrations.MAX_GATEWAY_PROMPT_CHARS)
         self.assertEqual(observed["headers"]["Authorization"], "Bearer test-oidc-token")
 
+    def test_request_scoped_vercel_oidc_header_enables_gateway_without_env_token(self):
+        observed = {}
+
+        class Response:
+            status_code = 200
+            def json(self):
+                return {"choices": [{"message": {"content": "safe synthetic response"}}]}
+
+        class Client:
+            def __init__(self, *args, **kwargs): pass
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): return None
+            async def post(self, url, *, json, headers):
+                observed.update(url=url, body=json, headers=headers)
+                return Response()
+
+        with patch.dict(os.environ, {"VERCEL": "1", "ROADGUARD_AI_GATEWAY_FREE_ROUTE_CONFIRMED": "true"}, clear=True), \
+                patch.object(integrations.httpx, "AsyncClient", Client):
+            self.assertTrue(integrations.ai_gateway_ready(oidc_token="request-token"))
+            output = asyncio.run(integrations.generate_gateway_text(
+                instruction="Only synthetic", context=self.demo_context(), oidc_token="request-token"))
+        self.assertEqual(output, "safe synthetic response")
+        self.assertEqual(observed["headers"]["Authorization"], "Bearer request-token")
+        self.assertNotIn("request-token", json.dumps(observed["body"]))
+
+    def test_health_uses_request_scoped_oidc_without_returning_token(self):
+        request = Request({"type": "http", "method": "GET", "path": "/api/health", "headers": [(b"x-vercel-oidc-token", b"health-token")], "client": ("127.0.0.1", 1234), "server": ("test", 80), "scheme": "https", "query_string": b""})
+        with patch.dict(os.environ, {"VERCEL": "1", "ROADGUARD_AI_GATEWAY_FREE_ROUTE_CONFIRMED": "true"}, clear=True):
+            result = api.health(request)
+        self.assertTrue(result["services"]["vercel_ai_gateway"])
+        self.assertNotIn("health-token", json.dumps(result))
+
     def test_gateway_rejects_unbounded_prompt_and_unavailable_route_without_fallback(self):
         post = AsyncMock()
 
@@ -173,7 +205,7 @@ class ServerlessAdapterTests(unittest.TestCase):
         self.assertTrue(all("never sent to the hosted Free AI route" in step["observation"] for step in result["trace"] if step["kind"] == "specialist handoff"))
 
     def test_synthetic_hosted_flow_uses_gateway_adapter_without_importing_adk_or_routes(self):
-        async def gateway_response(_name, _instruction, context):
+        async def gateway_response(_name, _instruction, context, *, oidc_token=None):
             return {"summary": "synthetic test result", "evidence": context["handoff"]["evidence"][:1], "needs_review": True}
         gateway = AsyncMock(side_effect=gateway_response)
         route = AsyncMock()

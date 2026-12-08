@@ -64,9 +64,9 @@ async def _adk_specialist(name: str, instruction: str, context: dict[str, Any]) 
     return _parse_json("\n".join(outputs))
 
 
-async def _gateway_specialist(name: str, instruction: str, context: dict[str, Any]) -> dict[str, Any]:
+async def _gateway_specialist(name: str, instruction: str, context: dict[str, Any], *, oidc_token: str | None = None) -> dict[str, Any]:
     """Vercel deployment adapter; caller must supply the built-in synthetic demo only."""
-    text = await integrations.generate_gateway_text(instruction=instruction, context=context)
+    text = await integrations.generate_gateway_text(instruction=instruction, context=context, oidc_token=oidc_token)
     return _parse_json(text)
 
 
@@ -82,11 +82,11 @@ def _stored_report_revision_matches(incident: dict[str, Any]) -> bool:
                               and report_revision(stored) == incident.get("report_fingerprint"))
 
 
-async def run_workflow(incident: dict[str, Any], *, simulation: bool = False) -> dict[str, Any]:
+async def run_workflow(incident: dict[str, Any], *, simulation: bool = False, gateway_token: str | None = None) -> dict[str, Any]:
     trace: list[dict[str, Any]] = []
     findings: dict[str, Any] = {}
     routes: list[dict[str, Any]] = []
-    live_gateway = simulation and integrations.ai_gateway_ready()
+    live_gateway = simulation and integrations.ai_gateway_ready(oidc_token=gateway_token)
     gateway_failed = False
     live_ai = bool(integrations.GEMINI_KEY) and not simulation and not os.getenv("VERCEL")
     verification_attestation = next((item for item in incident.get("evidence_provenance", [])
@@ -143,7 +143,7 @@ async def run_workflow(incident: dict[str, Any], *, simulation: bool = False) ->
                 observation = "The first Gateway request failed. No alternate provider/model or further request was attempted."
                 state = "blocked"
             elif live_gateway:
-                output = await _gateway_specialist(name, instruction, context)
+                output = await _gateway_specialist(name, instruction, context, oidc_token=gateway_token)
                 observation = "Synthetic demo fixture only; Vercel AI Gateway used its pinned Free NVIDIA route. Verify current provider terms before any use."
                 state = "done"
             elif live_ai:

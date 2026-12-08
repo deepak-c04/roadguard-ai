@@ -29,18 +29,18 @@ store.consume_quota = lambda *args, **kwargs: True
 store.report_fingerprint_lock = lambda fingerprint: nullcontext()
 store.incident_action_lock = lambda incident_id: nullcontext()
 integrations.init_firebase = lambda: None
-integrations.ai_gateway_ready = lambda: True
+integrations.ai_gateway_ready = lambda *, oidc_token=None: True
 original_service_status = integrations.service_status
 
-def mock_service_status():
-    status = original_service_status()
+def mock_service_status(*, oidc_token=None):
+    status = original_service_status(oidc_token=oidc_token)
     status["vercel_ai_gateway"] = False
     status["status"]["vercel_ai_gateway"] = "local_mock_only_not_connected"
     return status
 
 integrations.service_status = mock_service_status
 
-async def mock_gateway_specialist(name, instruction, context):
+async def mock_gateway_specialist(name, instruction, context, *, oidc_token=None):
     return {
         "summary": f"Synthetic sample reviewed by mocked {name} adapter.",
         "confidence": 0.8,

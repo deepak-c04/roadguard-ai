@@ -150,8 +150,10 @@ def _authority(authorization: str | None, required_roles: tuple[str, ...] = ("tr
 
 
 @app.get("/api/health")
-def health() -> dict[str, Any]:
-    states = integrations.service_status()
+def health(request: Request) -> dict[str, Any]:
+    # Vercel's runtime OIDC token is request-scoped; never return or log it.
+    oidc_token = request.headers.get("x-vercel-oidc-token")
+    states = integrations.service_status(oidc_token=oidc_token)
     configured = all(states[k] for k in ("gemini", "maps", "firebase"))
     hosted = bool(os.getenv("VERCEL"))
     return {"ok": True, "mode": "live_credentials_configured" if configured else "demo", "hosted": hosted,
@@ -203,7 +205,7 @@ async def static_map(request: Request, lat: float = Query(ge=-90, le=90), lng: f
     return Response(content=image, media_type=content_type, headers={"Cache-Control": "private, max-age=300", "X-RoadGuard-Map-Source": "Google Maps Static API"})
 
 
-async def _create_report(payload: PublicReport, *, simulation: bool = False) -> dict[str, Any]:
+async def _create_report(payload: PublicReport, *, simulation: bool = False, gateway_token: str | None = None) -> dict[str, Any]:
     fingerprint = report_revision(payload.model_dump())
     evidence_ref = f"report:{fingerprint[:16]}"
     incident_id = "RG-" + uuid4().hex[:7].upper()
@@ -250,7 +252,10 @@ async def _create_report(payload: PublicReport, *, simulation: bool = False) -> 
                     duplicate["duplicate_submission"] = True
                     return duplicate
         store.save(incident)
-    incident = await agents.run_workflow(incident, simulation=simulation)
+    if simulation:
+        incident = await agents.run_workflow(incident, simulation=True, gateway_token=gateway_token)
+    else:
+        incident = await agents.run_workflow(incident, simulation=False)
     store.save(incident)
     try: firestore_state = integrations.persist_firestore(incident)
     except Exception as exc: firestore_state = f"write_failed:{type(exc).__name__}"
@@ -274,7 +279,7 @@ async def submit_report(payload: PublicReport, request: Request) -> dict[str, An
 async def run_demo(request: Request) -> dict[str, Any]:
     _consume_quota(request, "demo", limit=5, window_seconds=86400, burst_limit=2)
     payload = PublicReport(**integrations.SYNTHETIC_DEMO_REPORT)
-    incident = await _create_report(payload, simulation=True)
+    incident = await _create_report(payload, simulation=True, gateway_token=request.headers.get("x-vercel-oidc-token"))
     return {"incident": incident, "notice": "Synthetic simulation. No official alert was published."}
 
 

@@ -49,8 +49,8 @@ def init_firebase() -> None:
         _firebase_error = f"Firebase initialization failed: {type(exc).__name__}"
 
 
-def service_status() -> dict[str, Any]:
-    gateway = ai_gateway_ready()
+def service_status(*, oidc_token: str | None = None) -> dict[str, Any]:
+    gateway = ai_gateway_ready(oidc_token=oidc_token)
     return {
         "gemini": bool(GEMINI_KEY),
         "vercel_ai_gateway": gateway,
@@ -100,23 +100,25 @@ async def firebase_sign_in(email: str, password: str) -> dict[str, Any]:
     return {"id_token": token, "uid": uid, "expires_in": max(60, min(expires_in, 3600))}
 
 
-def ai_gateway_ready() -> bool:
+def ai_gateway_ready(*, oidc_token: str | None = None) -> bool:
     """Only enable the fixed Free NVIDIA route after an explicit dashboard check."""
     return bool(
         os.getenv("VERCEL")
-        and os.getenv("VERCEL_OIDC_TOKEN")
+        and (oidc_token or os.getenv("VERCEL_OIDC_TOKEN"))
         and os.getenv("ROADGUARD_AI_GATEWAY_FREE_ROUTE_CONFIRMED", "").lower() == "true"
     )
 
 
-async def generate_gateway_text(*, instruction: str, context: dict[str, Any]) -> str:
+async def generate_gateway_text(*, instruction: str, context: dict[str, Any], oidc_token: str | None = None) -> str:
     """Call the pinned Vercel AI Gateway route; never use another model/provider."""
-    if not ai_gateway_ready():
+    if not ai_gateway_ready(oidc_token=oidc_token):
         raise RuntimeError("Vercel AI Gateway Free route is not confirmed")
     incident = context.get("incident") or {}
     if incident.get("source") != "synthetic_demo" or not all(incident.get(key) == value for key, value in SYNTHETIC_DEMO_REPORT.items()):
         raise RuntimeError("Hosted AI accepts only the built-in synthetic incident fixture")
-    token = os.environ["VERCEL_OIDC_TOKEN"]
+    # Vercel supplies this request-scoped header at runtime. The environment
+    # variable remains useful for local `vercel env pull` development only.
+    token = oidc_token or os.environ["VERCEL_OIDC_TOKEN"]
     handoff = context.get("handoff") or {}
     findings = handoff.get("prior_findings") or {}
     safe_context = {
