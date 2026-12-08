@@ -16,9 +16,10 @@ flowchart TD
   O --> A[1 Accident Report Analyzer]
   A --> B[2 Verification Assistant]
   B --> C[3 Traffic Impact Analyzer]
-  C --> G{Traffic-police verification succeeded?}
-  G -- no --> N[No route call; verification required]
-  G -- yes --> GP{Officer confirmed reported pin?}
+  C --> G{Traffic-police decision}
+  G -- pending --> N[No route call; verification required]
+  G -- reject with reason --> RJ[Record rejection; clear routes and prior approval]
+  G -- verify --> GP{Officer confirmed reported pin?}
   GP -- no --> N3[No route call; pin is unverified]
   GP -- yes --> X{Explicit destination supplied?}
   X -- yes --> R[Google Routes API tool]
@@ -58,11 +59,11 @@ The Routes tool call is gated by authorized Firebase traffic-police verification
 
 ## Data and trust boundaries
 
-- The browser contains no Google or Firebase service credential. The backend fetches Google Maps Static imagery and calls Google Routes API. Firebase ID tokens are sent only as bearer authorization to protected API operations.
+- The browser contains no Google or Firebase service credential. The backend fetches Google Maps Static imagery and calls Google Routes API. The server exchanges operator credentials with Firebase Auth over HTTPS; the browser holds the returned short-lived ID token in page memory and sends it only as bearer authorization to protected API operations.
 - SQLite is the default durable local store. Firestore is an optional server-side mirror; a mirror failure does not erase the SQLite record.
-- `verify` and non-demo `approve-alerts`/`resolve` require Firebase token verification and the exact relevant claims. Only `traffic_police` may verify or resolve; `traffic_police` or `alert_approver` may approve a draft. In simulation-only mode a local human can advance a demo record; this cannot authorize an official action.
+- `/api/auth/login` is rate-limited and requires Firebase Auth plus the server-side Web API key; the response excludes refresh tokens and the UI does not persist the ID token. `verify`, `reject`, and non-demo `resolve` require Firebase token verification with the exact `traffic_police` claim; rejection also requires a reason and clears route evidence and prior approval. Non-demo `approve-alerts` accepts `traffic_police` or `alert_approver`. In simulation-only mode a local human can advance a demo record; this cannot authorize an official action.
 - The current app exposes no external alert dispatch endpoint or channel credentials. Even after approval, all four channels remain simulations and `published=false`.
-- The map artwork is a schematic. It is not rendered from Google Maps and is labelled accordingly. Route outputs are only live when returned by Google Routes.
+- The fallback map artwork is a schematic and is labelled accordingly. A server-rendered Google Static Maps image is shown only after its request loads; the UI does not call it live before that response. Route cards show only accepted current Google Routes responses.
 - Public submissions are untrusted; all text is length-limited and rendered as React text. Synthetic incident data only for demo and tests.
 - Public-report evidence stays an unverified user claim until an authorized officer records verification. Exact normalized duplicate reports within 15 minutes reuse the original unresolved record and are not counted as independent evidence. Conflicting reports remain separate, unresolved claims.
 - Public alert approval fails closed unless verification succeeded and the latest safety-review trace is ready. The demo-only local approval is explicitly simulated and can never publish.

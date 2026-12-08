@@ -58,11 +58,64 @@ class RoadGuardWorkflowTests(unittest.TestCase):
         with_token = self.client.post(f"/api/incidents/{incident['id']}/verify", headers={"Authorization": "Bearer not-a-token"})
         self.assertEqual(with_token.status_code, 503)
 
+    def test_operator_login_is_disabled_without_server_firebase_configuration(self):
+        response = self.client.post("/api/auth/login", json={"email": "operator@example.test", "password": "synthetic-password"})
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("not configured", response.json()["detail"])
+
+    def test_operator_login_returns_only_short_lived_id_token(self):
+        with patch("backend.main.integrations.service_status", return_value={"firebase_auth_login": True}), \
+             patch("backend.main.integrations.firebase_sign_in", new=AsyncMock(return_value={"id_token": "test-id-token", "uid": "officer-1", "expires_in": 1800})) as login:
+            response = self.client.post("/api/auth/login", json={"email": "operator@example.test", "password": "synthetic-password"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"id_token": "test-id-token", "expires_in": 1800})
+        login.assert_awaited_once_with("operator@example.test", "synthetic-password")
+
+    def test_operator_login_returns_generic_invalid_credential_error(self):
+        with patch("backend.main.integrations.service_status", return_value={"firebase_auth_login": True}), \
+             patch("backend.main.integrations.firebase_sign_in", new=AsyncMock(side_effect=integrations.FirebaseLoginError("invalid_credentials"))):
+            response = self.client.post("/api/auth/login", json={"email": "operator@example.test", "password": "wrong"})
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.json()["detail"], "Email or password could not be verified")
+
     def test_alert_approver_cannot_verify_incident(self):
         incident = self.client.post("/api/demo/run").json()["incident"]
         with patch("backend.main.integrations.verify_firebase_token", return_value={"uid": "approver-1", "alert_approver": True}):
             response = self.client.post(f"/api/incidents/{incident['id']}/verify", headers={"Authorization": "Bearer valid-shaped-token"})
         self.assertEqual(response.status_code, 403)
+
+    def test_alert_approver_cannot_reject_incident(self):
+        incident = self.client.post("/api/reports", json={
+            "title": "Synthetic collision", "location": "Test junction", "description": "Synthetic report for rejection authorization coverage.",
+            "lat": 17.4, "lng": 78.4,
+        }).json()["incident"]
+        with patch("backend.main.integrations.verify_firebase_token", return_value={"uid": "approver-1", "alert_approver": True}):
+            response = self.client.post(f"/api/incidents/{incident['id']}/reject", json={"rejection_note": "Insufficient evidence after review."}, headers={"Authorization": "Bearer valid-shaped-token"})
+        self.assertEqual(response.status_code, 403)
+
+    def test_authorized_police_rejection_is_audited_and_idempotent(self):
+        incident = self.client.post("/api/demo/run").json()["incident"]
+        incident.update({"verification": "verified", "location_verified": True, "routes": [{"source": "test route"}],
+                         "route_version": 1, "alert_state": "approved_simulated", "approved_by": "old-approval"})
+        store.save(incident)
+        headers = {"Authorization": "Bearer synthetic-test-token"}
+        payload = {"rejection_note": "Police review found insufficient evidence."}
+        with patch("backend.main._authority", return_value={"uid": "officer-1"}):
+            response = self.client.post(f"/api/incidents/{incident['id']}/reject", json=payload, headers=headers)
+            replay = self.client.post(f"/api/incidents/{incident['id']}/reject", json=payload, headers=headers)
+            verify = self.client.post(f"/api/incidents/{incident['id']}/verify", json={}, headers=headers)
+            resolve = self.client.post(f"/api/incidents/{incident['id']}/resolve", json={"resolution_note": "Rejected report closed."}, headers=headers)
+        self.assertEqual(response.status_code, 200)
+        rejected = response.json()["incident"]
+        self.assertEqual(rejected["status"], "rejected")
+        self.assertEqual(rejected["verification"], "rejected")
+        self.assertEqual(rejected["routes"], [])
+        self.assertEqual(rejected["alert_state"], "draft")
+        self.assertNotIn("approved_by", rejected)
+        self.assertEqual(replay.status_code, 200)
+        self.assertTrue(replay.json()["replayed"])
+        self.assertEqual(verify.status_code, 409)
+        self.assertEqual(resolve.status_code, 409)
 
     def test_unverified_report_never_calls_google_routes_even_with_destination(self):
         route_tool = AsyncMock(return_value={"status": "live", "routes": [{"polyline": "real"}]})

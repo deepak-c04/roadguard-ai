@@ -15,7 +15,7 @@
 
 - Tested source commit: `05f24bebcd2c9202884715cbe0248ef4291d0ae9` on `feat/vercel-neon-free-adapter` (subsequent commit contains only this submission-hash correction).
 - `npm run build` — passed after revision-binding changes; Vite 8.4.1 produced the client bundle.
-- `.venv/bin/python -m unittest discover -s backend/tests -v` — 45 tests passed (11 workflow + 16 serverless-adapter + 18 adversarial/race scenarios).
+- `.venv/bin/python -m unittest discover -s backend/tests -v` — 50 tests passed (16 workflow + 16 serverless-adapter + 18 adversarial/race scenarios) on the updated local working tree. Five added workflow tests cover Firebase sign-in gating/token response/error handling and traffic-police-only rejection, audited state invalidation, idempotent replay, and terminal-state guards.
 - `.venv/bin/python -m compileall -q backend app.py scripts/hosted-mode-smoke-server.py scripts/demo-recording-server.py`, `python3 -m json.tool vercel.json`, `node --check scripts/hosted-mode-smoke.mjs`, `node --check scripts/record-demo-video.mjs`, and `git diff --check` — passed.
 - `node scripts/hosted-mode-smoke.mjs` with `.venv/bin/python scripts/hosted-mode-smoke-server.py` running — local `VERCEL=1` browser emulation passed. Hosted prompt/output disclosure visible; report control disabled; synthetic public report POST returned 403; six mocked handoffs rendered; pin-confirmation control visible and disabled without Firebase; approval returned `published=false` and `simulation_only`; synthetic resolution recorded; 1440 px and 390 px layouts had no horizontal overflow; sixth handoff reachable at 390 px; zero page errors or non-local request origins. AI/database adapters were local mocks; no live service call.
 - `node scripts/accessibility-smoke.mjs` with `.venv/bin/python scripts/hosted-mode-smoke-server.py` running — passed at 1440 px and 390 px. Keyboard navigation opened/closed the mobile drawer, returned focus on Escape, selected pending synthetic incidents, approved simulation-only alerts, and resolved incidents. Visible focus was checked on navigation, primary, incident, approval and resolve controls; primary and approval focus also draws a measured 2 px teal boundary around its container; six sampled text contrast checks measured 5.40:1–8.85:1 at both widths; no horizontal overflow, browser errors or non-local requests. Verification controls remained named but disabled without Firebase configuration. This is a focused local accessibility smoke, not a complete WCAG audit or live-service test.
@@ -24,6 +24,15 @@
 - `ffprobe` — H.264, 1440×960, 25 fps, 191.28 seconds (3:11), 4,125,438 bytes; `ffmpeg -v error -i outputs/roadguard-demo.mp4 -f null -` — full-file decode passed. Start (00:00:02), middle (00:01:48) and end frames were extracted and visually inspected.
 
 The tests use deterministic simulation only in demo/test paths; adapter tests mock the external AI/DB boundaries and send no requests. The video was captured from source commit `a8b845e97a6a2ad9941ab28f7d0741b56beb5cb2`, before the backend-only revision-binding audit at the tested source commit above. It contains synthetic data and does not show a hosted Vercel request or demonstrate the later revision invalidation behavior.
+
+
+### Local judge-checklist improvements (uncommitted)
+
+The current local working tree is based on `1077d2e20f639717cccbdb95aecd990e0bc18e7c`; these follow-up changes are not committed or pushed. They add a backend-only Firebase email/password sign-in surface with short-lived in-memory UI tokens and claim checks; a traffic-police-only reject endpoint with reason, revision-bound audit trace, route/approval invalidation and replay protection; visible Report Accident / Traffic Police / Traffic Map / Alert navigation; unfilled coordinate inputs to prevent an assumed map pin; live route cards only for accepted Google Routes results; accurate loaded-map versus schematic labels; incident-specific simulated alert copy with a browser speech preview; and safer rejected/resolved UI states.
+
+Validation on this local working tree: `.venv/bin/python -m unittest discover -s backend/tests -v` — 50 tests passed; `npm run build` — passed; `node --check scripts/local-judge-smoke.mjs` and `git diff --check` — passed. The reproducible browser smoke passed 18/18 checks; keyboard accessibility passed at 1440 px and 390 px; hosted-mode smoke passed with local AI/database mocks and zero external requests. Firebase sign-in and rejection paths are tested with mocked Firebase calls/role claims; no actual Firebase account was configured or used. No live AI, Maps/Routes API, hosted service, or alert channel was used. The local browser smoke command is `npm run smoke:judge` with the two servers and isolated database described in README.
+
+The browser speech preview is not claimed as verified audio playback: the repeatable smoke replaces the browser speech sink. The built-in synthetic sample helper fills fixed demo coordinates only; this build has no map picker or geocoder. This worktree remains uncommitted and unpushed pending final review.
 
 ## Live-service status
 
@@ -41,7 +50,7 @@ RoadGuard AI turns fragmented accident reports into a traceable, human-governed 
 2. **0:25–1:15 — Run the synthetic case.** Select **Run demo flow**. Expand several timeline entries to show plan, input/output, observation and source ID. Scroll the six specialist handoffs; call out that the route gate blocks on absent police verification and no route was fabricated.
 3. **1:15–1:55 — Show human controls.** Point to the Firebase-disabled police-verification panel and the explicit reported-pin checkbox. Show that channels are simulated and a demo approval records no dispatch.
 4. **1:55–2:35 — Show the hostile cases.** Run `.venv/bin/python -m unittest backend.tests.test_adversarial_scenarios -v`. Summarize the conflicting-report, duplicate, stale-route, timeout, provenance-spoof and approval-bypass cases; their trace gates say what was blocked and why.
-5. **2:35–3:00 — Close with evidence and limits.** State the 45-test backend pass and production UI build. Clarify there are no live Google credentials, live traffic calls, alert dispatches, or hosted deployment.
+5. **2:35–3:00 — Close with evidence and limits.** State the 47-test backend pass and production UI build. Clarify there are no live Google credentials, live traffic calls, alert dispatches, or hosted deployment.
 
 ### Three evidence-backed differentiators
 

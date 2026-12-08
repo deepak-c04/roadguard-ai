@@ -7,6 +7,7 @@ import httpx
 GEMINI_KEY = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
 MAPS_KEY = os.getenv("GOOGLE_MAPS_API_KEY")
 FIREBASE_PROJECT = os.getenv("FIREBASE_PROJECT_ID")
+FIREBASE_WEB_API_KEY = os.getenv("FIREBASE_WEB_API_KEY")
 VERCEL_GATEWAY_MODEL = "nvidia/nemotron-3.5-lightning-free"
 VERCEL_GATEWAY_URL = "https://ai-gateway.vercel.sh/v1/chat/completions"
 MAX_GATEWAY_PROMPT_CHARS = 5000
@@ -55,14 +56,48 @@ def service_status() -> dict[str, Any]:
         "vercel_ai_gateway": gateway,
         "maps": bool(MAPS_KEY),
         "firebase": _firestore is not None,
+        "firebase_auth_login": bool(FIREBASE_WEB_API_KEY and _firebase_app is not None),
         "status": {
             "gemini": "configured" if GEMINI_KEY else "not_configured",
             "vercel_ai_gateway": "ready_synthetic_demo_only" if gateway else "not_configured_or_not_confirmed",
             "maps": "configured" if MAPS_KEY else "not_configured",
             "firebase": "configured" if _firestore is not None else "not_configured",
+            "firebase_auth_login": "configured" if FIREBASE_WEB_API_KEY and _firebase_app is not None else "not_configured",
             "firebase_detail": _firebase_error,
         },
     }
+
+
+class FirebaseLoginError(RuntimeError):
+    def __init__(self, code: str):
+        self.code = code
+        super().__init__(code)
+
+
+async def firebase_sign_in(email: str, password: str) -> dict[str, Any]:
+    """Exchange operator credentials for a short-lived ID token; never persist either."""
+    if not FIREBASE_WEB_API_KEY or _firebase_app is None:
+        raise FirebaseLoginError("not_configured")
+    url = f"https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key={FIREBASE_WEB_API_KEY}"
+    try:
+        async with httpx.AsyncClient(timeout=8) as client:
+            response = await client.post(url, json={"email": email, "password": password, "returnSecureToken": True})
+    except httpx.HTTPError as exc:
+        raise FirebaseLoginError("unavailable") from exc
+    if response.status_code == 400:
+        raise FirebaseLoginError("invalid_credentials")
+    if response.status_code >= 400:
+        raise FirebaseLoginError("unavailable")
+    try:
+        payload = response.json()
+        token = payload["idToken"]
+        uid = payload["localId"]
+        expires_in = int(payload.get("expiresIn", 3600))
+    except (KeyError, TypeError, ValueError) as exc:
+        raise FirebaseLoginError("unavailable") from exc
+    if not isinstance(token, str) or not token or not isinstance(uid, str) or not uid:
+        raise FirebaseLoginError("unavailable")
+    return {"id_token": token, "uid": uid, "expires_in": max(60, min(expires_in, 3600))}
 
 
 def ai_gateway_ready() -> bool:

@@ -156,12 +156,12 @@ async function runFlow(width) {
   const verification = page.getByRole('button', { name: 'Verify incident' })
   const pin = page.getByRole('checkbox', { name: 'Confirm reported map pin' })
   if (!(await verification.isDisabled()) || !(await pin.isDisabled())) throw new Error('Verification should remain disabled without Firebase credentials')
-  if (!(await page.getByLabel('Firebase Auth ID token').isDisabled())) throw new Error('Firebase token input should be disabled without Firebase')
+  if (!(await page.getByLabel('Operator email').isDisabled()) || !(await page.getByLabel('Operator password').isDisabled()) || !(await page.getByRole('button', { name: 'Sign in' }).isDisabled())) throw new Error('Operator sign-in must remain disabled without Firebase configuration')
 
   const dimensions = await page.evaluate(() => ({ viewport: innerWidth, document: document.documentElement.scrollWidth }))
   if (dimensions.document > dimensions.viewport) throw new Error(`Horizontal overflow at ${width}px: ${JSON.stringify(dimensions)}`)
   results.push({ width, incidentSelection: incidentFocus, approval: approvalFocus, approvalBoundary, resolution: resolveFocus,
-    verification: 'accessible name present; Firebase token, pin confirmation and action disabled in this no-credential run',
+    verification: 'operator sign-in, pin confirmation and police actions disabled in this no-credential run',
     contrast: checks, dimensions })
   await page.close()
 }

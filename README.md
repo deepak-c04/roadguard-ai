@@ -1,6 +1,6 @@
 # RoadGuard AI
 
-RoadGuard AI is an original, local-first MVP for coordinating incident reports. It gives a public report a bounded six-specialist review, records each handoff and its evidence provenance, and requests Google Routes only after authorized traffic-police verification, explicit confirmation of the reported map pin, and a supplied destination. Public alert drafts stay behind a successful safety review and authorized human approval. Synthetic incidents and four simulated delivery channels make the interaction demonstrable without pretending an external service acted.
+RoadGuard AI is an original, local-first MVP for coordinating incident reports. It gives a public report a bounded six-specialist review, records each handoff and its evidence provenance, and requests Google Routes only after authorized traffic-police verification, explicit confirmation of the reported map pin, and a supplied destination. Public alert drafts stay behind a successful safety review and authorized human approval. Authorized traffic police can verify or reject a report; rejection clears routes and prior approvals and is recorded against the report revision. Synthetic incidents and four simulated delivery channels make the interaction demonstrable without pretending an external service acted.
 
 ## Problem statement
 
@@ -8,7 +8,7 @@ Accident reports arrive with incomplete evidence, while traffic teams need a tra
 
 ## Solution
 
-The React/Vite operator console submits a report to FastAPI. A bounded coordinator passes structured evidence between six specialist agents. When configured, each specialist is a server-side Google ADK `LlmAgent` backed by Gemini. Real tool integrations persist records in SQLite and optionally Firestore, verify Firebase Auth ID tokens and custom claims, and call Google Routes API only after authorized police verification, police confirmation of the reported coordinates, and an explicit origin/destination pair. Model evidence must cite registered source IDs; unknown references stop downstream work. Google Maps Static imagery is fetched by the backend, keeping its restricted key out of browser code. The UI displays the handoff plan, tool input/output, observation, and state. Human actions are gated and audited. Demo mode is labelled and uses synthetic data.
+The React/Vite operator console submits a report to FastAPI. A bounded coordinator passes structured evidence between six specialist agents. When configured, each specialist is a server-side Google ADK `LlmAgent` backed by Gemini. Real tool integrations persist records in SQLite and optionally Firestore, verify Firebase Auth ID tokens and custom claims, and call Google Routes API only after authorized police verification, police confirmation of the reported coordinates, and an explicit origin/destination pair. Model evidence must cite registered source IDs; unknown references stop downstream work. Google Maps Static imagery is fetched by the backend, keeping its restricted key out of browser code. The UI displays the handoff plan, tool input/output, observation, and state. Route cards appear only for accepted live Google Routes responses; the map says whether real imagery loaded or the schematic fallback remains. Police review includes verify and reasoned reject actions. Alert previews adapt to the selected incident, and speaker copy has a browser speech preview that does not broadcast. Demo mode is labelled and uses synthetic data.
 
 ## Local run
 
@@ -35,22 +35,23 @@ Terminal 2:
 VITE_API_BASE=http://127.0.0.1:18731 npm run dev -- --host 127.0.0.1 --port 15173
 ```
 
-Open http://127.0.0.1:15173. Select **Run demo flow** to create the synthetic Hyderabad incident. Inspect all six agent handoffs and the tool traces, approve the simulated alert, and resolve the demo incident. Nothing is broadcast.
+Open http://127.0.0.1:15173. Use **Report Accident** for an explicitly synthetic local report or **Run demo flow** for the built-in Hyderabad sample. Inspect all six handoffs, review the status-only map, preview the incident-specific alert copy and browser speech, approve the simulated alert, and resolve the demo incident. Nothing is broadcast. Report coordinates are blank until entered; the built-in sample button fills fixed synthetic coordinates and is not a map picker or geocoder. Browser speech is a local preview only; the smoke test replaces the speech sink and does not verify physical audio output.
 
 ## Credentials and service setup
 
-All secrets are backend-only. Never use `VITE_*` variables for credentials and never paste secret values into a chat, issue, commit, or browser console. The checked-in `.env.example` contains variable names only; keep the real `.env` untracked.
+All credentials stay server-side. Never put service credentials in `VITE_*` variables or paste secret values into a chat, issue, commit, or browser console. The checked-in `.env.example` contains variable names only; keep the real `.env` untracked.
 
 Set the following locally in `.env` when you are ready:
 
 - `GEMINI_API_KEY`: Gemini key for server-side Google ADK agents. If your setup uses `GOOGLE_API_KEY`, the backend accepts that name too.
 - `GOOGLE_MAPS_API_KEY`: server-side Google Routes API key, restricted to Routes API and Maps Static API with a suitable server/IP restriction. The frontend never sees it.
 - `FIREBASE_PROJECT_ID`: Firebase project ID.
+- `FIREBASE_WEB_API_KEY`: Firebase project's Web API key, used only by FastAPI to exchange an operator email/password for a short-lived Firebase ID token. Configure Firebase email/password sign-in and restrict the key to Firebase Authentication APIs.
 - `GOOGLE_APPLICATION_CREDENTIALS`: local path to a Firebase service-account JSON or use Application Default Credentials. Never commit the JSON file.
 - `ROADGUARD_DB_PATH`: optional SQLite file path.
 - `ROADGUARD_CORS_ORIGINS`: comma-separated trusted frontend origins. Keep the defaults for local Vite; replace with the exact HTTPS deployment origin when hosting.
 
-Enable Firebase Authentication and Firestore in the project. Assign custom claims such as `traffic_police: true` for verification/resolution and `alert_approver: true` for alert approval. The API verifies tokens server-side and checks revocation. The local synthetic-demo approval is an explicitly non-authoritative demo review; actual reports require an authorized Firebase claim. No real alert dispatch connector exists in this MVP.
+Enable Firebase email/password Authentication and Firestore in the project. Assign custom claims such as `traffic_police: true` for verification/rejection/resolution and `alert_approver: true` for alert approval. The operator form sends credentials only to FastAPI, which exchanges them with Firebase over HTTPS and returns a short-lived ID token; the browser keeps that token in page memory only, never local storage. The API verifies token revocation and claims on every protected operation. Login is rate-limited. The local synthetic-demo approval is an explicitly non-authoritative demo review; actual reports require an authorized Firebase claim. No real alert dispatch connector exists in this MVP.
 
 After setting credentials, restart the backend. `/api/health` reports configuration presence, not proof that a call succeeded. Confirm live service behavior by submitting a synthetic report, inspecting its trace and verifying the requested external response. Do not use real emergency details in a demo.
 
@@ -64,7 +65,9 @@ See [docs/architecture.md](docs/architecture.md) for the handoff diagram, limits
 - `GET /api/incidents` and `GET /api/incidents/{id}` — read persisted incidents.
 - `POST /api/reports` — validate and persist a public report, then run the bounded workflow.
 - `POST /api/demo/run` — create a synthetic demo incident. Agent outputs are explicitly simulations.
+- `POST /api/auth/login` — exchange an operator's Firebase email/password for a short-lived ID token; returns 503 until Firebase Admin and the backend-only Web API key are configured.
 - `POST /api/incidents/{id}/verify` — requires a valid Firebase token with the traffic-police claim; `confirm_reported_pin: true` is required before routing may use the reported coordinates.
+- `POST /api/incidents/{id}/reject` — requires a traffic-police Firebase claim and an 8–500 character reason; rejects the report, invalidates routes/approval, and records an audit trace.
 - `POST /api/incidents/{id}/approve-alerts` — records human approval only after public incidents pass police verification and safety review; does not publish.
 - `POST /api/incidents/{id}/resolve` — records resolution; live incidents require a Firebase traffic-police claim.
 
@@ -77,7 +80,31 @@ npm run build
 .venv/bin/python -m unittest discover -s backend/tests -v
 ```
 
-The suite combines 11 workflow checks, 16 serverless-adapter checks and 18 synthetic adversarial/race checks (45 total). It covers no-secret/no-network behavior, fixed model/provider routing and output bounds, synthetic-only hosted AI, exclusion of Google ADK from Vercel runtime dependencies and the hosted demo path, no-retry/no-fallback handling when the pinned route fails, database migration/error fail-closed behavior, shared quota logic, evidence provenance, duplicate intake under concurrency, route response freshness, timeout handling, idempotent actions, approval bypass and report/evidence revision binding. All adversarial external-service boundaries are mocked; no live Neon, AI Gateway, Maps, or alert channel is used.
+The suite combines 16 workflow checks, 16 serverless-adapter checks and 18 synthetic adversarial/race checks (50 total). It covers Firebase login gating, traffic-police-only rejection, no-secret/no-network behavior, fixed model/provider routing and output bounds, synthetic-only hosted AI, exclusion of Google ADK from Vercel runtime dependencies and the hosted demo path, no-retry/no-fallback handling when the pinned route fails, database migration/error fail-closed behavior, shared quota logic, evidence provenance, duplicate intake under concurrency, route response freshness, timeout handling, idempotent actions, approval bypass and report/evidence revision binding. All external-service boundaries are mocked; no live Neon, Firebase, AI Gateway, Maps, or alert channel is used.
+
+### Local judge walkthrough
+
+For an isolated browser run, start FastAPI with a fresh local SQLite file and no cloud credentials. Run the API and Vite in separate terminals; use a third terminal for the browser smoke:
+
+**Terminal 1 — API**
+
+```bash
+ROADGUARD_DB_PATH=work/judge-flow.sqlite3 ROADGUARD_CORS_ORIGINS=http://127.0.0.1:15174 .venv/bin/uvicorn backend.main:app --host 127.0.0.1 --port 18741
+```
+
+**Terminal 2 — UI**
+
+```bash
+VITE_API_BASE=http://127.0.0.1:18741 npm run dev -- --host 127.0.0.1 --port 15174
+```
+
+**Terminal 3 — browser walkthrough**
+
+```bash
+npm run smoke:judge
+```
+
+The smoke uses a real local browser, Vite, FastAPI and SQLite; it fills only a synthetic report, checks report validation and duplicate handling, six-specialist traces, map/service status, auth rejection, simulation-only approval/resolution, and zero external requests. Its browser speech API is a test stub: it verifies the UI action and preview status, not actual audio playback. It requires Playwright and Google Chrome at `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`. Use a fresh database filename for repeat runs because the demo quota is persisted. The test does not verify live Firebase, Gemini, Maps/Routes, or alert delivery.
 
 ### Adversarial incident evaluation
 

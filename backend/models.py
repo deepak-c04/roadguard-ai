@@ -23,6 +23,15 @@ class OfficerVerification(BaseModel):
     confirm_reported_pin: bool = False
 
 
+class OfficerRejection(BaseModel):
+    rejection_note: str = Field(min_length=8, max_length=500)
+
+
+class OperatorLogin(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=1, max_length=1024)
+
+
 class Handoff(BaseModel):
     incident_id: str
     goal: str

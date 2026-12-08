@@ -21,7 +21,9 @@ records = {}
 store.initialize = lambda: None
 store.save = lambda incident: records.__setitem__(incident["id"], dict(incident))
 store.get = lambda incident_id: records.get(incident_id)
-store.all_incidents = lambda: list(records.values())
+# Match the production store's newest-first list so repeated local smoke runs
+# keep their fresh synthetic incidents visible ahead of older fixture state.
+store.all_incidents = lambda: list(reversed(records.values()))
 store.consume_quota = lambda *args, **kwargs: True
 # The browser harness is in-memory, so model the server-side transaction locks locally too.
 store.report_fingerprint_lock = lambda fingerprint: nullcontext()

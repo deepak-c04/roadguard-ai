@@ -19,7 +19,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from . import agents, integrations, store
-from .models import Incident, OfficerVerification, PublicReport
+from .models import Incident, OfficerRejection, OfficerVerification, OperatorLogin, PublicReport
 from .revisions import evidence_revision, report_revision
 
 logging.basicConfig(level=logging.INFO)
@@ -159,6 +159,20 @@ def health() -> dict[str, Any]:
             "services": states, "security": {"credentials_server_side_only": True, "external_alert_dispatch": False}}
 
 
+@app.post("/api/auth/login")
+async def operator_login(payload: OperatorLogin, request: Request) -> dict[str, Any]:
+    _consume_quota(request, "operator_login", limit=20, window_seconds=86400, burst_limit=3)
+    if not integrations.service_status()["firebase_auth_login"]:
+        raise HTTPException(status_code=503, detail="Firebase operator sign-in is not configured")
+    try:
+        session = await integrations.firebase_sign_in(payload.email.strip(), payload.password)
+    except integrations.FirebaseLoginError as exc:
+        if exc.code == "invalid_credentials":
+            raise HTTPException(status_code=401, detail="Email or password could not be verified") from exc
+        raise HTTPException(status_code=503, detail="Firebase Authentication is temporarily unavailable") from exc
+    return {"id_token": session["id_token"], "expires_in": session["expires_in"]}
+
+
 @app.get("/api/incidents")
 def list_incidents() -> dict[str, Any]:
     incidents = []
@@ -270,6 +284,8 @@ async def verify_incident(incident_id: str, request: Request, payload: OfficerVe
     claims = _authority(authorization, ("traffic_police",))
     with store.incident_action_lock(incident_id):
         current = _get_incident(incident_id)
+        if current.get("status") == "rejected":
+            raise HTTPException(status_code=409, detail="Rejected reports are closed; submit a new report if new evidence changes the incident")
         attestation = next((item for item in current.get("evidence_provenance", [])
                             if item.get("id") == f"police-verification:{incident_id}"), None)
         confirm_pin = current.get("location_verified") is True or payload.confirm_reported_pin
@@ -341,6 +357,56 @@ async def verify_incident(incident_id: str, request: Request, payload: OfficerVe
         return {"incident": incident, "verified": True, "replayed": False}
 
 
+@app.post("/api/incidents/{incident_id}/reject")
+def reject_incident(incident_id: str, request: Request, payload: OfficerRejection, authorization: str | None = Header(default=None)) -> dict[str, Any]:
+    _consume_quota(request, "rejection", limit=10, window_seconds=86400, burst_limit=3)
+    claims = _authority(authorization, ("traffic_police",))
+    with store.incident_action_lock(incident_id):
+        incident = _get_incident(incident_id)
+        if incident.get("verification_in_progress"):
+            raise HTTPException(status_code=409, detail="Rejection blocked while verification is in progress")
+        if incident.get("status") == "resolved":
+            raise HTTPException(status_code=409, detail="Resolved incidents cannot be rejected")
+        if incident.get("status") == "rejected":
+            if incident.get("rejection_note") == payload.rejection_note.strip():
+                return {"incident": incident, "rejected": True, "replayed": True}
+            raise HTTPException(status_code=409, detail="Incident was already rejected; submit a new report for a new event")
+
+        rejected_at = datetime.now(timezone.utc).isoformat()
+        incident["status"] = "rejected"
+        incident["verification"] = "rejected"
+        incident["rejection_note"] = payload.rejection_note.strip()
+        incident["rejected_by"] = str(claims.get("uid", "authorized_operator"))
+        incident["rejected_at"] = rejected_at
+        incident["location_verified"] = False
+        incident["routes"] = []
+        incident["route_version"] = int(incident.get("route_version", 0)) + 1
+        incident["route_request_id"] = None
+        incident["alert_state"] = "draft"
+        incident["external_dispatch"] = "not_configured"
+        for field in ("approved_by", "alert_approved_at", "approval_binding"):
+            incident.pop(field, None)
+        incident["evidence_provenance"] = [item for item in incident.get("evidence_provenance", [])
+                                            if item.get("source") != "google_routes_api"]
+        incident.setdefault("evidence_provenance", []).append({
+            "id": f"police-rejection:{incident_id}:{incident.get('report_fingerprint', '')[:12]}",
+            "source": "authorized_traffic_police", "trust": "authorized_attestation",
+            "uid": incident["rejected_by"], "report_revision": incident.get("report_fingerprint"),
+            "fields": ["incident_identity", "report_revision", "rejection_note"], "rejected_at": rejected_at,
+        })
+        incident.setdefault("trace", []).append({
+            "id": uuid4().hex[:8], "agent": "Traffic Police Review", "kind": "authorized rejection",
+            "input": f"Report revision {str(incident.get('report_fingerprint', ''))[:16]}",
+            "output": json.dumps({"status": "rejected", "routes_cleared": True, "alerts": "not_published"}),
+            "observation": f"Authorized traffic-police rejection recorded: {payload.rejection_note.strip()}",
+            "state": "done", "at": rejected_at,
+        })
+        store.save(incident)
+        try: integrations.persist_firestore(incident)
+        except Exception: logging.exception("Firestore rejection mirror failed")
+        return {"incident": incident, "rejected": True, "replayed": False}
+
+
 @app.post("/api/incidents/{incident_id}/approve-alerts")
 def approve_alerts(incident_id: str, payload: dict[str, Any], authorization: str | None = Header(default=None)) -> dict[str, Any]:
     initial = store.get(incident_id)
@@ -405,6 +471,8 @@ def resolve_incident(incident_id: str, payload: dict[str, Any], authorization: s
         incident = _get_incident(incident_id)
         if incident.get("verification_in_progress"):
             raise HTTPException(status_code=409, detail="Resolution blocked while incident verification is in progress")
+        if incident.get("status") == "rejected":
+            raise HTTPException(status_code=409, detail="Rejected reports cannot be resolved; submit a new report if the event is confirmed")
         if incident.get("status") == "resolved":
             if incident.get("resolution_note") == note:
                 return {"incident": incident, "resolved": True, "replayed": True}

@@ -26,7 +26,7 @@ const privacyText = await privacy.innerText()
 if (!privacyText.includes('synthetic-demo only') || !privacyText.includes('logs prompts and outputs')) throw new Error('Hosted privacy disclosure missing')
 const reportButton = page.getByRole('button', { name: /Report intake disabled/ }).first()
 if (!(await reportButton.isDisabled())) throw new Error('Hosted report button is not disabled')
-await page.getByRole('button', { name: 'Incident reports' }).click()
+await page.getByRole('button', { name: 'Report Accident' }).click()
 await page.getByText('Hosted intake is disabled. Use the built-in synthetic demo only.').waitFor({ state: 'visible' })
 if (await page.locator('.report-modal').count()) throw new Error('Report modal opened in hosted mode')
 const reportResponse = await page.evaluate(async () => {
@@ -60,6 +60,7 @@ const persistenceTrace = trace.find(step => step.kind.startsWith('tool call · p
 if (!persistenceTrace?.text.includes('Local in-memory persistence mock')) throw new Error('Database mock was not clearly labeled')
 const pinConfirmation = page.getByLabel('Confirm reported map pin')
 if (!(await pinConfirmation.isVisible()) || !(await pinConfirmation.isDisabled())) throw new Error('Pin confirmation should be visible and disabled without Firebase authority')
+if (!(await page.getByLabel('Operator email').isDisabled()) || !(await page.getByLabel('Operator password').isDisabled()) || !(await page.getByRole('button', { name: 'Sign in' }).isDisabled())) throw new Error('Operator sign-in must be disabled without Firebase credentials')
 const approveResponsePromise = page.waitForResponse(response => response.url().includes('/approve-alerts') && response.request().method() === 'POST')
 await page.getByRole('button', { name: /Review & approve/ }).click()
 const approveResponse = await approveResponsePromise
