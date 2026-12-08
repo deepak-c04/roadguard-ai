@@ -37,6 +37,10 @@ VITE_API_BASE=http://127.0.0.1:18731 npm run dev -- --host 127.0.0.1 --port 1517
 
 Open http://127.0.0.1:15173. Use **Report Accident** for an explicitly synthetic local report or **Run demo flow** for the built-in Hyderabad sample. Inspect all six handoffs, review the status-only map, preview the incident-specific alert copy and browser speech, approve the simulated alert, and resolve the demo incident. Nothing is broadcast. Report coordinates are blank until entered; the built-in sample button fills fixed synthetic coordinates and is not a map picker or geocoder. Browser speech is a local preview only; the smoke test replaces the speech sink and does not verify physical audio output.
 
+## Feature availability board
+
+The top of the operator console shows nine feature cards: report intake, six-agent analysis, police verify/reject, traffic map, alternative routes, alert channels, incident resolution, duplicate assistance, and incident records/API. Each card shows the current environment state and opens its related controls or explains why the action is unavailable. The board distinguishes configured-but-unverified services from unavailable services, shows the reason when AI work failed, labels the map fallback as a schematic, and keeps route and police gates visible. Hosted mode disables public report intake and accepts only its built-in synthetic demo sample. Alert previews never dispatch to external channels.
+
 ## Credentials and service setup
 
 All credentials stay server-side. Never put service credentials in `VITE_*` variables or paste secret values into a chat, issue, commit, or browser console. The checked-in `.env.example` contains variable names only; keep the real `.env` untracked.
