@@ -1,0 +1,61 @@
+# Agent architecture and safety gates
+
+## Problem and solution
+
+The system transforms incomplete public incident reports into reviewable, evidence-bounded handoffs. It preserves uncertainty, uses live route results only when they exist, and requires authorized human review before any future official alert path. The present MVP records approvals and shows four simulated channel previews; it has no external alert delivery implementation.
+
+## Flow
+
+```mermaid
+flowchart TD
+  U[Public report] --> V[Validate fields and coordinates]
+  V --> S[(SQLite durable record)]
+  S --> O[Coordinator: max 6 specialist handoffs]
+  O --> A[1 Accident Report Analyzer]
+  A --> B[2 Verification Assistant]
+  B --> C[3 Traffic Impact Analyzer]
+  C --> G{Traffic-police verification succeeded?}
+  G -- no --> N[No route call; verification required]
+  G -- yes --> X{Explicit destination supplied?}
+  X -- yes --> R[Google Routes API tool]
+  X -- no --> N2[No route call; no route inferred]
+  R --> D[4 Alternative Route Planner]
+  N --> D
+  N2 --> D
+  D --> E[5 Alert Coordinator: draft only]
+  E --> RL[One-pass human safety review loop]
+  RL --> H{Authorized human approval?}
+  H -- no --> Q[Hold; no dispatch]
+  H -- yes --> I[Four channel previews: simulated]
+  I --> J[6 Incident Resolution Agent]
+  J --> K{Authorized resolution evidence?}
+  K -- no --> Q
+  K -- yes --> S
+  S -. optional mirror .-> F[(Firestore)]
+  B -. token + claims .-> FA[Firebase Auth]
+  O -. configured only .-> M[Gemini via Google ADK]
+```
+
+## Specialist contracts
+
+| Specialist | Input / handoff | Constraint |
+|---|---|---|
+| Accident Report Analyzer | Original report fields | Extracts only supplied facts; cannot infer injuries, cause, or closure. |
+| Verification Assistant | Facts plus evidence and authority state | Unverified stays unverified; authorized verification uses Firebase Auth claims. |
+| Traffic Impact Analyzer | Verified facts and live evidence | Unknown if no verified/live traffic data; no traffic feed is fabricated. |
+| Alternative Route Planner | Actual Google Routes response | Routes API called only for an explicitly supplied destination; absent/error responses yield no route. |
+| Alert Coordinator | Supported facts, verification, routes | Creates draft only. A human approval record does not send a message. |
+| Incident Resolution Agent | Authorized resolution note and evidence | Does not resolve on its own; demo resolution is marked synthetic. |
+
+Each specialist receives a structured Pydantic handoff containing the incident id, goal, evidence, prior findings and review status, plus current incident context. In live AI mode, the backend makes one Gemini-backed ADK agent invocation for each specialist, maximum 6 total, with a 24-second per-agent timeout and 6 KB context cap. Handoffs do not retry automatically. The UI shows the plan, input, output, observation, and state for each step and for the actual persistence and Routes tool operations. A single deterministic review pass rejects drafts that claim unsupported routes or try to publish; a rejected draft stays on hold for a human.
+
+The Routes tool call is gated by both an authorized Firebase traffic-police verification and a destination explicitly supplied with the report. Either missing condition prevents the API request and leaves route output empty.
+
+## Data and trust boundaries
+
+- The browser contains no Google or Firebase service credential. The backend fetches Google Maps Static imagery and calls Google Routes API. Firebase ID tokens are sent only as bearer authorization to protected API operations.
+- SQLite is the default durable local store. Firestore is an optional server-side mirror; a mirror failure does not erase the SQLite record.
+- `verify` and non-demo `approve-alerts`/`resolve` require Firebase token verification and the exact relevant claims. Only `traffic_police` may verify or resolve; `traffic_police` or `alert_approver` may approve a draft. In simulation-only mode a local human can advance a demo record; this cannot authorize an official action.
+- The current app exposes no external alert dispatch endpoint or channel credentials. Even after approval, all four channels remain simulations and `published=false`.
+- The map artwork is a schematic. It is not rendered from Google Maps and is labelled accordingly. Route outputs are only live when returned by Google Routes.
+- Public submissions are untrusted; all text is length-limited and rendered as React text. Synthetic incident data only for demo and tests.

@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: roadguard-ai-demo
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: ROADGUARD_DB_PATH
+        value: /tmp/roadguard.db

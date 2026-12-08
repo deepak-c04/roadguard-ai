@@ -1,0 +1,13 @@
+.git
+.venv
+node_modules
+work
+outputs
+dist
+roadguard.db
+*.sqlite*
+__pycache__
+backend/tests
+.env
+.env.*
+!.env.example

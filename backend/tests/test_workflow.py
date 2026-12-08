@@ -1,0 +1,136 @@
+import asyncio
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+from fastapi.testclient import TestClient
+
+from backend import integrations, store
+from backend.main import app
+
+
+class RoadGuardWorkflowTests(unittest.TestCase):
+    def setUp(self):
+        self.tempdir = tempfile.TemporaryDirectory()
+        self.db_path = Path(self.tempdir.name) / "test.sqlite"
+        store.DB_PATH = str(self.db_path)
+        store.initialize()
+        integrations.GEMINI_KEY = None
+        integrations.MAPS_KEY = None
+        integrations._firebase_app = None
+        integrations._firestore = None
+        self.client = TestClient(app)
+
+    def tearDown(self):
+        self.client.close()
+        self.tempdir.cleanup()
+
+    def test_demo_workflow_has_six_specialists_and_a_persistence_tool_trace(self):
+        response = self.client.post("/api/demo/run")
+        self.assertEqual(response.status_code, 201)
+        incident = response.json()["incident"]
+        specialist_steps = [x for x in incident["trace"] if x["kind"] == "specialist handoff"]
+        tools = [x for x in incident["trace"] if x["kind"].startswith("tool call")]
+        self.assertEqual(len(specialist_steps), 6)
+        self.assertEqual(len(tools), 1)  # SQLite persistence; no fake Routes call without a supplied destination.
+        self.assertEqual(incident["mode"], "synthetic_demo")
+        self.assertEqual(incident["routes"], [])
+        self.assertTrue(any("before an authorized officer verifies" in x["observation"] for x in incident["trace"]))
+        review = next(x for x in incident["trace"] if x["kind"].startswith("review loop"))
+        self.assertFalse(json.loads(review["output"])["ready_for_human_review"])
+        self.assertEqual(store.get(incident["id"])["id"], incident["id"])
+
+    def test_demo_approval_is_recorded_but_never_published(self):
+        incident = self.client.post("/api/demo/run").json()["incident"]
+        response = self.client.post(f"/api/incidents/{incident['id']}/approve-alerts", json={"approved": True})
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.json()["published"])
+        self.assertEqual(response.json()["channels"], "simulation_only")
+        self.assertEqual(response.json()["incident"]["external_dispatch"], "not_configured")
+
+    def test_authority_verification_fails_closed_without_firebase(self):
+        incident = self.client.post("/api/demo/run").json()["incident"]
+        no_token = self.client.post(f"/api/incidents/{incident['id']}/verify", json={})
+        self.assertEqual(no_token.status_code, 401)
+        with_token = self.client.post(f"/api/incidents/{incident['id']}/verify", headers={"Authorization": "Bearer not-a-token"})
+        self.assertEqual(with_token.status_code, 503)
+
+    def test_alert_approver_cannot_verify_incident(self):
+        incident = self.client.post("/api/demo/run").json()["incident"]
+        with patch("backend.main.integrations.verify_firebase_token", return_value={"uid": "approver-1", "alert_approver": True}):
+            response = self.client.post(f"/api/incidents/{incident['id']}/verify", headers={"Authorization": "Bearer valid-shaped-token"})
+        self.assertEqual(response.status_code, 403)
+
+    def test_unverified_report_never_calls_google_routes_even_with_destination(self):
+        route_tool = AsyncMock(return_value={"status": "live", "routes": [{"polyline": "real"}]})
+        with patch("backend.agents.integrations.compute_routes", route_tool):
+            response = self.client.post("/api/reports", json={
+                "title": "Synthetic collision", "location": "Test junction", "description": "Synthetic test report with route destination.",
+                "lat": 17.4, "lng": 78.4, "destination_lat": 17.5, "destination_lng": 78.5,
+            })
+        self.assertEqual(response.status_code, 201)
+        route_tool.assert_not_awaited()
+        incident = response.json()["incident"]
+        self.assertEqual(incident["routes"], [])
+        self.assertTrue(any(x["kind"] == "route authorization gate" for x in incident["trace"]))
+
+    def test_verified_report_may_request_real_routes_for_supplied_destination(self):
+        incident = self.client.post("/api/reports", json={
+            "title": "Synthetic collision", "location": "Test junction", "description": "Synthetic test report with route destination.",
+            "lat": 17.4, "lng": 78.4, "destination_lat": 17.5, "destination_lng": 78.5,
+        }).json()["incident"]
+        route_tool = AsyncMock(return_value={"status": "live", "routes": [{"polyline": "test-encoded-route", "source": "Google Routes API"}]})
+        with patch("backend.main._authority", return_value={"uid": "officer-1"}), patch("backend.agents.integrations.compute_routes", route_tool):
+            response = self.client.post(f"/api/incidents/{incident['id']}/verify", headers={"Authorization": "Bearer synthetic-test-token"})
+        self.assertEqual(response.status_code, 200)
+        route_tool.assert_awaited_once()
+        verified = response.json()["incident"]
+        self.assertEqual(verified["verification"], "verified")
+        self.assertEqual(verified["routes"][0]["source"], "Google Routes API")
+
+    def test_static_map_proxy_fails_closed_without_maps_key(self):
+        response = self.client.get("/api/map/static?lat=17.4&lng=78.4")
+        self.assertEqual(response.status_code, 503)
+
+    def test_built_frontend_is_served_by_backend_and_spa_fallback(self):
+        from pathlib import Path
+        from backend.main import FRONTEND_DIST
+        if not (Path(FRONTEND_DIST) / "index.html").is_file():
+            self.skipTest("Build frontend first with npm run build")
+        root = self.client.get("/")
+        deep_link = self.client.get("/operator/incidents")
+        self.assertEqual(root.status_code, 200)
+        self.assertIn('id="root"', root.text)
+        self.assertEqual(deep_link.status_code, 200)
+        self.assertIn('id="root"', deep_link.text)
+
+    def test_route_tool_requires_explicit_destination_and_real_key(self):
+        result = asyncio.run(integrations.compute_routes((17.4, 78.4), (17.5, 78.5)))
+        self.assertEqual(result["status"], "unavailable")
+        self.assertEqual(result["routes"], [])
+        self.assertIn("not configured", result["reason"])
+
+    def test_partial_destination_is_rejected(self):
+        response = self.client.post("/api/reports", json={
+            "title": "Synthetic crash", "location": "Synthetic road", "description": "This is a synthetic test report.",
+            "lat": 17.4, "lng": 78.4, "destination_lat": 17.5,
+        })
+        self.assertEqual(response.status_code, 422)
+
+    def test_public_report_records_unavailable_ai_instead_of_mock_output(self):
+        response = self.client.post("/api/reports", json={
+            "title": "Synthetic crash", "location": "Synthetic road", "description": "This is a synthetic test report.",
+            "lat": 17.4, "lng": 78.4,
+        })
+        self.assertEqual(response.status_code, 201)
+        incident = response.json()["incident"]
+        self.assertEqual(incident["mode"], "live_services_unavailable")
+        self.assertTrue(all(step["state"] == "blocked" for step in incident["trace"] if step["kind"] == "specialist handoff"))
+        self.assertTrue(all("not configured" in step["output"] for step in incident["trace"] if step["kind"] == "specialist handoff"))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
