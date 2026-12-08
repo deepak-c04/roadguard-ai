@@ -159,7 +159,8 @@ class ServerlessAdapterTests(unittest.TestCase):
         }
         with patch.dict(os.environ, {"VERCEL": "1", "VERCEL_OIDC_TOKEN": "test-token", "ROADGUARD_AI_GATEWAY_FREE_ROUTE_CONFIRMED": "true"}), \
                 patch("backend.agents.integrations.ai_gateway_ready", return_value=True), \
-                patch("backend.agents._gateway_specialist", generate), patch("backend.agents.store.save"):
+                patch("backend.agents._gateway_specialist", generate), patch("backend.agents.store.save"), \
+                patch("backend.agents.store.get", return_value=None):
             result = asyncio.run(agents.run_workflow(incident))
         generate.assert_not_awaited()
         self.assertEqual(result["mode"], "live_services_unavailable")
@@ -178,7 +179,8 @@ class ServerlessAdapterTests(unittest.TestCase):
         with patch.dict(os.environ, {"VERCEL": "1", "VERCEL_OIDC_TOKEN": "test-token", "ROADGUARD_AI_GATEWAY_FREE_ROUTE_CONFIRMED": "true"}), \
                 patch("backend.agents.integrations.ai_gateway_ready", return_value=True), \
                 patch("backend.agents._gateway_specialist", gateway), patch("backend.agents._adk_specialist", adk), \
-                patch("backend.agents.integrations.compute_routes", route), patch("backend.agents.store.save"):
+                patch("backend.agents.integrations.compute_routes", route), patch("backend.agents.store.save"), \
+                patch("backend.agents.store.get", return_value=None):
             result = asyncio.run(agents.run_workflow(incident, simulation=True))
         self.assertEqual(gateway.await_count, 6)
         adk.assert_not_awaited()
@@ -195,7 +197,7 @@ class ServerlessAdapterTests(unittest.TestCase):
         with patch.dict(os.environ, {"VERCEL": "1", "VERCEL_OIDC_TOKEN": "test-token", "ROADGUARD_AI_GATEWAY_FREE_ROUTE_CONFIRMED": "true"}), \
                 patch("backend.agents.integrations.ai_gateway_ready", return_value=True), \
                 patch("backend.agents._gateway_specialist", gateway), patch("backend.agents._adk_specialist", new_callable=AsyncMock) as adk, \
-                patch("backend.agents.store.save"):
+                patch("backend.agents.store.save"), patch("backend.agents.store.get", return_value=None):
             result = asyncio.run(agents.run_workflow(incident, simulation=True))
         gateway.assert_awaited_once()
         adk.assert_not_awaited()

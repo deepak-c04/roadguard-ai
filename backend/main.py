@@ -3,7 +3,6 @@ import os
 import time
 import hashlib
 import json
-import re
 import copy
 from contextlib import nullcontext
 from datetime import datetime, timezone
@@ -21,6 +20,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import agents, integrations, store
 from .models import Incident, OfficerVerification, PublicReport
+from .revisions import evidence_revision, report_revision
 
 logging.basicConfig(level=logging.INFO)
 app = FastAPI(title="RoadGuard AI", version="0.1.0", description="Human-approved incident coordination API")
@@ -46,11 +46,77 @@ def _model_record(record: dict[str, Any]) -> dict[str, Any]:
     return record
 
 
+def _invalidate_changed_report(incident: dict[str, Any]) -> dict[str, Any]:
+    """Revoke attestations and decisions when their source report facts changed."""
+    current_revision = report_revision(incident)
+    previous_revision = incident.get("report_fingerprint")
+    if previous_revision == current_revision:
+        return incident
+
+    incident["report_fingerprint"] = current_revision
+    incident["verification"] = "unverified"
+    incident["location_verified"] = False
+    incident["verified_by"] = None
+    incident.pop("verified_at", None)
+    incident["routes"] = []
+    incident["route_version"] = int(incident.get("route_version", 0)) + 1
+    incident["route_request_id"] = None
+    incident.pop("verification_in_progress", None)
+    incident["alert_state"] = "draft"
+    incident["external_dispatch"] = "not_configured"
+    for field in ("approved_by", "alert_approved_at", "approval_binding"):
+        incident.pop(field, None)
+    old_sources = incident.get("evidence_provenance", [])
+    incident["evidence_provenance"] = [item for item in old_sources
+                                       if item.get("source") not in ("authorized_traffic_police", "google_routes_api")
+                                       and not str(item.get("id", "")).startswith("report:")]
+    incident["evidence_provenance"].append({
+        "id": f"report:{current_revision[:16]}", "source": "public_report",
+        "trust": "unverified_claim", "fields": ["title", "location", "description", "reported_coordinates", "destination"],
+        "report_revision": current_revision,
+    })
+    incident["trace"] = list(incident.get("trace", [])) + [{
+        "id": uuid4().hex[:8], "agent": "Evidence Revision Guard", "kind": "report revision invalidation",
+        "input": f"Stored report revision {str(previous_revision)[:16]}",
+        "output": json.dumps({"status": "blocked", "report_revision": current_revision,
+                              "verification": "invalidated", "routes": [], "approval": "invalidated"}),
+        "observation": "Material report facts changed. Prior officer verification, route evidence, safety review and alert approval are no longer current; fresh police verification is required.",
+        "state": "blocked", "at": datetime.now(timezone.utc).isoformat(),
+    }]
+    if incident.get("status") != "resolved":
+        incident["status"] = "needs_verification"
+    store.save(incident)
+    return incident
+
+
 def _get_incident(incident_id: str) -> dict[str, Any]:
     incident = store.get(incident_id)
     if not incident:
         raise HTTPException(status_code=404, detail="Incident not found")
-    return incident
+    return _invalidate_changed_report(incident)
+
+
+def _latest_review(incident: dict[str, Any]) -> dict[str, Any] | None:
+    return next((step for step in reversed(incident.get("trace", []))
+                 if step.get("kind", "").startswith("review loop")), None)
+
+
+def _approval_binding(incident: dict[str, Any], review: dict[str, Any] | None) -> dict[str, Any]:
+    attestation = next((item for item in incident.get("evidence_provenance", [])
+                        if item.get("id") == f"police-verification:{incident['id']}"), None)
+    review_record = ({"id": review.get("id"), "output": review.get("output"), "state": review.get("state")}
+                     if review else None)
+    review_digest = hashlib.sha256(json.dumps(review_record, sort_keys=True).encode()).hexdigest() if review_record else None
+    return {"report_revision": incident.get("report_fingerprint"),
+            "evidence_revision": evidence_revision(incident),
+            "verification_revision": attestation.get("report_revision") if attestation else None,
+            "verification_time": attestation.get("verified_at") if attestation else None,
+            "route_version": int(incident.get("route_version", 0)),
+            "review_id": review.get("id") if review else None, "review_digest": review_digest}
+
+
+def _approval_is_current(incident: dict[str, Any]) -> bool:
+    return incident.get("approval_binding") == _approval_binding(incident, _latest_review(incident))
 
 
 def _consume_quota(request: Request, lane: str, *, limit: int, window_seconds: int, burst_limit: int = 3, burst_window_seconds: int = 60) -> None:
@@ -95,12 +161,17 @@ def health() -> dict[str, Any]:
 
 @app.get("/api/incidents")
 def list_incidents() -> dict[str, Any]:
-    return {"incidents": store.all_incidents()}
+    incidents = []
+    for item in store.all_incidents():
+        with store.incident_action_lock(item["id"]):
+            incidents.append(_invalidate_changed_report(store.get(item["id"]) or item))
+    return {"incidents": incidents}
 
 
 @app.get("/api/incidents/{incident_id}")
 def get_incident(incident_id: str) -> dict[str, Any]:
-    return {"incident": _get_incident(incident_id)}
+    with store.incident_action_lock(incident_id):
+        return {"incident": _get_incident(incident_id)}
 
 
 @app.get("/api/map/static")
@@ -119,14 +190,7 @@ async def static_map(request: Request, lat: float = Query(ge=-90, le=90), lng: f
 
 
 async def _create_report(payload: PublicReport, *, simulation: bool = False) -> dict[str, Any]:
-    normalized = {
-        "title": re.sub(r"\s+", " ", payload.title).strip().casefold(),
-        "location": re.sub(r"\s+", " ", payload.location).strip().casefold(),
-        "description": re.sub(r"\s+", " ", payload.description).strip().casefold(),
-        "lat": round(payload.lat, 6), "lng": round(payload.lng, 6),
-        "destination_lat": payload.destination_lat, "destination_lng": payload.destination_lng,
-    }
-    fingerprint = hashlib.sha256(json.dumps(normalized, sort_keys=True).encode()).hexdigest()
+    fingerprint = report_revision(payload.model_dump())
     evidence_ref = f"report:{fingerprint[:16]}"
     incident_id = "RG-" + uuid4().hex[:7].upper()
     evidence_provenance = [{"id": evidence_ref, "source": "public_report", "trust": "unverified_claim",
@@ -206,8 +270,12 @@ async def verify_incident(incident_id: str, request: Request, payload: OfficerVe
     claims = _authority(authorization, ("traffic_police",))
     with store.incident_action_lock(incident_id):
         current = _get_incident(incident_id)
+        attestation = next((item for item in current.get("evidence_provenance", [])
+                            if item.get("id") == f"police-verification:{incident_id}"), None)
         confirm_pin = current.get("location_verified") is True or payload.confirm_reported_pin
-        if current.get("verification") == "verified" and current.get("location_verified") is confirm_pin and not current.get("verification_in_progress"):
+        if (current.get("verification") == "verified" and current.get("location_verified") is confirm_pin
+                and attestation and attestation.get("report_revision") == current.get("report_fingerprint")
+                and not current.get("verification_in_progress")):
             return {"incident": current, "verified": True, "replayed": True}
         progress = current.get("verification_in_progress")
         if progress:
@@ -218,6 +286,7 @@ async def verify_incident(incident_id: str, request: Request, payload: OfficerVe
             except (KeyError, TypeError, ValueError):
                 raise HTTPException(status_code=409, detail="Verification workflow state is uncertain; retry after operator review")
         request_id = uuid4().hex
+        report_revision = current.get("report_fingerprint")
         current["verification_in_progress"] = {"id": request_id, "started_at": datetime.now(timezone.utc).isoformat()}
         store.save(current)
         incident = copy.deepcopy(current)
@@ -229,7 +298,8 @@ async def verify_incident(incident_id: str, request: Request, payload: OfficerVe
     existing_attestation = next((item for item in incident.setdefault("evidence_provenance", []) if item.get("id") == f"police-verification:{incident_id}"), None)
     attestation = {"id": f"police-verification:{incident_id}", "source": "authorized_traffic_police",
                    "trust": "authorized_attestation", "uid": str(claims.get("uid", "authorized_operator")),
-                   "verified_at": incident["verified_at"], "fields": ["incident_identity"] + (["reported_coordinates"] if confirm_pin else [])}
+                   "verified_at": incident["verified_at"], "report_revision": report_revision,
+                   "fields": ["incident_identity", "report_revision"] + (["reported_coordinates"] if confirm_pin else [])}
     if existing_attestation:
         existing_attestation.update(attestation)
     else:
@@ -248,7 +318,21 @@ async def verify_incident(incident_id: str, request: Request, payload: OfficerVe
     with store.incident_action_lock(incident_id):
         latest = _get_incident(incident_id)
         if (latest.get("verification_in_progress") or {}).get("id") != request_id:
-            return {"incident": latest, "verified": latest.get("verification") == "verified", "replayed": True, "stale_workflow_discarded": True}
+            if latest.get("report_fingerprint") != report_revision:
+                route_step = next((step for step in reversed(incident.get("trace", []))
+                                   if step.get("kind") == "tool call · google_routes.computeRoutes"), None)
+                if route_step:
+                    latest.setdefault("trace", []).append({
+                        **route_step, "output": json.dumps({"status": "blocked", "routes": [], "report_revision": report_revision}),
+                        "observation": "Incident report revision changed during the request; route payload discarded and fresh police verification is required.",
+                        "state": "blocked",
+                    })
+                    store.save(latest)
+            return {"incident": latest, "verified": latest.get("verification") == "verified", "replayed": False, "stale_workflow_discarded": True}
+        if latest.get("report_fingerprint") != report_revision:
+            latest.pop("verification_in_progress", None)
+            store.save(latest)
+            return {"incident": latest, "verified": False, "replayed": False, "stale_workflow_discarded": True}
         incident.pop("verification_in_progress", None)
         incident["verification"] = "verified"
         incident["verified_by"] = str(claims.get("uid", "authorized_operator"))
@@ -259,7 +343,9 @@ async def verify_incident(incident_id: str, request: Request, payload: OfficerVe
 
 @app.post("/api/incidents/{incident_id}/approve-alerts")
 def approve_alerts(incident_id: str, payload: dict[str, Any], authorization: str | None = Header(default=None)) -> dict[str, Any]:
-    initial = _get_incident(incident_id)
+    initial = store.get(incident_id)
+    if not initial:
+        raise HTTPException(status_code=404, detail="Incident not found")
     claims = None
     needs_authority = initial.get("source") != "synthetic_demo" or integrations.service_status()["firebase"]
     if needs_authority:
@@ -269,13 +355,27 @@ def approve_alerts(incident_id: str, payload: dict[str, Any], authorization: str
         if payload.get("approved") is not True:
             raise HTTPException(status_code=400, detail="Set approved=true to record the review decision")
         if incident.get("alert_state") == "approved_simulated":
-            return {"incident": incident, "published": False, "channels": "simulation_only", "replayed": True}
+            if _approval_is_current(incident):
+                return {"incident": incident, "published": False, "channels": "simulation_only", "replayed": True}
+            incident["alert_state"] = "draft"
+            for field in ("approved_by", "alert_approved_at", "approval_binding"):
+                incident.pop(field, None)
+            store.save(incident)
+            raise HTTPException(status_code=409, detail="Prior alert approval is stale for the current evidence revision; review and approve again")
         if incident.get("source") != "synthetic_demo":
-            if incident.get("verification") != "verified":
+            attestation = next((item for item in incident.get("evidence_provenance", [])
+                                if item.get("id") == f"police-verification:{incident_id}"), None)
+            if (incident.get("verification") != "verified" or not attestation
+                    or attestation.get("report_revision") != incident.get("report_fingerprint")):
                 raise HTTPException(status_code=409, detail="Alert approval blocked: authorized traffic-police verification is required")
-            review_step = next((step for step in reversed(incident.get("trace", [])) if step.get("kind", "").startswith("review loop")), None)
+            review_step = _latest_review(incident)
             try:
-                review_ready = bool(json.loads(review_step.get("output", "{}")).get("ready_for_human_review")) if review_step else False
+                review_output = json.loads(review_step.get("output", "{}")) if review_step else {}
+                review_ready = (bool(review_output.get("ready_for_human_review"))
+                                and review_output.get("report_revision") == incident.get("report_fingerprint")
+                                and review_output.get("evidence_revision") == evidence_revision(incident)
+                                and review_output.get("verification_revision") == attestation.get("report_revision")
+                                and review_output.get("route_version") == incident.get("route_version"))
             except (ValueError, TypeError, AttributeError):
                 review_ready = False
             if not review_ready:
@@ -284,13 +384,16 @@ def approve_alerts(incident_id: str, payload: dict[str, Any], authorization: str
         incident["alert_state"] = "approved_simulated"
         incident["alert_approved_at"] = datetime.now(timezone.utc).isoformat()
         incident["external_dispatch"] = "not_configured"
+        incident["approval_binding"] = _approval_binding(incident, _latest_review(incident))
         store.save(incident)
         return {"incident": incident, "published": False, "channels": "simulation_only", "replayed": False}
 
 
 @app.post("/api/incidents/{incident_id}/resolve")
 def resolve_incident(incident_id: str, payload: dict[str, Any], authorization: str | None = Header(default=None)) -> dict[str, Any]:
-    initial = _get_incident(incident_id)
+    initial = store.get(incident_id)
+    if not initial:
+        raise HTTPException(status_code=404, detail="Incident not found")
     note = str(payload.get("resolution_note", "")).strip()
     if len(note) < 8 or len(note) > 500:
         raise HTTPException(status_code=400, detail="A resolution note of 8–500 characters is required")

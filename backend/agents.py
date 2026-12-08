@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from . import integrations, store
 from .models import Handoff
+from .revisions import evidence_revision, report_revision
 
 SPECIALISTS = [
     ("Accident Report Analyzer", "Extract only facts explicitly present in a public accident report. Do not infer casualties, causes, or road closures."),
@@ -75,6 +76,12 @@ def _step(agent: str, kind: str, input_text: str, output: Any, observation: str,
             "observation": observation[:500], "state": state, "at": datetime.now(timezone.utc).isoformat()}
 
 
+def _stored_report_revision_matches(incident: dict[str, Any]) -> bool:
+    stored = store.get(incident["id"])
+    return stored is None or (stored.get("report_fingerprint") == incident.get("report_fingerprint")
+                              and report_revision(stored) == incident.get("report_fingerprint"))
+
+
 async def run_workflow(incident: dict[str, Any], *, simulation: bool = False) -> dict[str, Any]:
     trace: list[dict[str, Any]] = []
     findings: dict[str, Any] = {}
@@ -82,7 +89,11 @@ async def run_workflow(incident: dict[str, Any], *, simulation: bool = False) ->
     live_gateway = simulation and integrations.ai_gateway_ready()
     gateway_failed = False
     live_ai = bool(integrations.GEMINI_KEY) and not simulation and not os.getenv("VERCEL")
-    verified = incident.get("verification") == "verified"
+    verification_attestation = next((item for item in incident.get("evidence_provenance", [])
+                                     if item.get("id") == f"police-verification:{incident['id']}"), None)
+    report_revision = incident.get("report_fingerprint")
+    verification_revision = verification_attestation.get("report_revision") if verification_attestation else None
+    verified = incident.get("verification") == "verified" and verification_revision == report_revision
     location_verified = incident.get("location_verified") is True
     workflow_failure: str | None = None
     route_version = int(incident.get("route_version", 0))
@@ -112,10 +123,11 @@ async def run_workflow(incident: dict[str, Any], *, simulation: bool = False) ->
                           "blocked_reason": workflow_failure, "publication_attempt": False}
                 trace.append(_step("Human Safety Review Loop", "review loop · pass 1/1", "Stop review after failed specialist", review,
                                    f"Human review blocked because {workflow_failure}.", "blocked"))
-                store.save(incident)
+                if _stored_report_revision_matches(incident):
+                    store.save(incident)
                 trace.append(_step(name, "tool call · persist incident", json.dumps({"record_id": incident["id"]}),
                                    {"tool": "sqlite.persist_incident", "record_id": incident["id"], "result": "updated"},
-                                   "Only the blocked trace was persisted; no alert was dispatched.", "done"))
+                                   "Only the blocked trace was persisted when its report revision remained current; no alert was dispatched.", "done"))
             continue
         handoff = Handoff(incident_id=incident["id"], goal="coordinate a safe response using evidence only",
                           evidence=sorted(allowed_refs), evidence_provenance=provenance,
@@ -187,17 +199,23 @@ async def run_workflow(incident: dict[str, Any], *, simulation: bool = False) ->
                     incident["route_version"] = route_version
                     incident["route_request_id"] = route_request_id
                     result = await integrations.compute_routes((incident["lat"], incident["lng"]), (incident["destination_lat"], incident["destination_lng"]))
+                    report_revision_matches = _stored_report_revision_matches(incident)
                     version_matches = result.get("route_version", route_version) == route_version
                     request_matches = result.get("request_id", route_request_id) == route_request_id
-                    freshness_matches = version_matches and request_matches
+                    freshness_matches = version_matches and request_matches and report_revision_matches
                     routes = result.get("routes", []) if result.get("status") == "live" and freshness_matches else []
+                    if not report_revision_matches:
+                        workflow_failure = "incident report revision changed while the Routes request was in progress"
                     if routes:
                         route_ref = f"google-routes:{incident['id']}"
-                        provenance.append({"id": route_ref, "source": "google_routes_api", "trust": "live_response", "fields": ["route_options"]})
+                        provenance.append({"id": route_ref, "source": "google_routes_api", "trust": "live_response",
+                                           "report_revision": report_revision, "route_version": route_version,
+                                           "fields": ["route_options", "report_revision", "route_version"]})
                         allowed_refs.add(route_ref)
                     response_record = {**result, "request_id": route_request_id, "route_version": route_version,
-                                       "freshness_matches": freshness_matches, "routes": routes}
-                    observation = ("Live Google Routes response received for the current request version." if routes else
+                                       "report_revision": report_revision, "freshness_matches": freshness_matches, "routes": routes}
+                    observation = ("Live Google Routes response received for the current report revision and request version." if routes else
+                                   "Incident report revision changed during the request; route payload discarded." if not report_revision_matches else
                                    "Route response version/request ID mismatch; stale route payload discarded." if not freshness_matches else
                                    f"No route recommendation accepted: {result.get('reason', 'response was unavailable, stale, or contained no current routes')}.")
                     trace.append(_step("Alternative Route Planner", "tool call · google_routes.computeRoutes", json.dumps({"origin": [incident["lat"], incident["lng"]], "destination": [incident["destination_lat"], incident["destination_lng"]], "request_id": route_request_id, "route_version": route_version}), response_record,
@@ -210,6 +228,10 @@ async def run_workflow(incident: dict[str, Any], *, simulation: bool = False) ->
                 trace.append(_step("Alternative Route Planner", "route request gate", "Waiting for an explicitly requested destination", {"status": "not_requested", "routes": []},
                                    "No destination was supplied, so Routes API was not called and no path was fabricated.", "blocked"))
         if index == 4:
+            if not _stored_report_revision_matches(incident):
+                workflow_failure = "incident report revision changed during agent review"
+            incident["routes"] = routes
+            incident["evidence_provenance"] = provenance
             alert = findings.get("Alert Coordinator", {})
             alert_text = json.dumps(alert, ensure_ascii=False).lower()
             unsupported_route_claim = any(term in alert_text for term in ("route option", "alternate route", "detour", "faster route")) and not routes
@@ -223,6 +245,9 @@ async def run_workflow(incident: dict[str, Any], *, simulation: bool = False) ->
                               "Alert draft cites a route without live route data" if unsupported_route_claim else
                               "Alert agent attempted publication" if attempted_publication else "A required agent step was blocked"))
             review = {"pass": 1, "max_passes": MAX_REVIEW_PASSES, "ready_for_human_review": review_ready,
+                      "report_revision": report_revision, "verification_revision": verification_revision,
+                      "evidence_revision": evidence_revision(incident),
+                      "route_version": int(incident.get("route_version", 0)),
                       "blocked_reason": None if review_ready else blocked_reason,
                       "blocked_until_traffic_police_verification": not verified,
                       "unsupported_route_claim": unsupported_route_claim, "publication_attempt": attempted_publication}
@@ -231,11 +256,15 @@ async def run_workflow(incident: dict[str, Any], *, simulation: bool = False) ->
                                "done" if review_ready else "blocked"))
         if index == 4:
             output = {"tool": "sqlite.persist_incident", "record_id": incident["id"], "result": "updated"}
-            store.save(incident)
-            fs = integrations.persist_firestore(incident)
+            revision_current = _stored_report_revision_matches(incident)
+            if revision_current:
+                store.save(incident)
+                fs = integrations.persist_firestore(incident)
+            else:
+                fs = "skipped_stale_report_revision"
             output["firestore"] = fs
             trace.append(_step(name, "tool call · persist incident", json.dumps({"record_id": incident["id"], "status": incident.get("status")}), output,
-                               "Incident record persisted to local SQLite." + (" Firestore mirror written." if fs == "written" else " Firestore is not configured."), "done"))
+                               "Incident record persisted to local SQLite." + (" Firestore mirror written." if fs == "written" else " Persistence skipped because the report revision changed." if fs == "skipped_stale_report_revision" else " Firestore is not configured."), "blocked" if not revision_current else "done"))
     incident["trace"] = trace
     incident["routes"] = routes
     incident["evidence_provenance"] = provenance
