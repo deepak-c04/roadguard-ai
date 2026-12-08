@@ -1,9 +1,11 @@
 import asyncio
 import json
+import json as json_lib
 import os
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
@@ -76,6 +78,50 @@ class RoadGuardWorkflowTests(unittest.TestCase):
         adk.assert_not_awaited()
         routes.assert_not_awaited()
 
+    def test_real_adapter_path_receives_fingerprint_and_sends_only_fixture_with_mocked_http(self):
+        content_holder = {}
+
+        def response_json():
+            return {"model": "qwen3.5:9b", "done": True,
+                    "message": {"content": content_holder["content"]}, "total_duration": 1}
+
+        response = SimpleNamespace(status_code=200, json=response_json)
+        with patch.dict(os.environ, {"ROADGUARD_LOCAL_OLLAMA_ENABLED": "true"}, clear=True), \
+             patch("backend.integrations.httpx.AsyncClient") as factory, \
+             patch("backend.agents._gateway_specialist", new=AsyncMock()) as gateway, \
+             patch("backend.agents._adk_specialist", new=AsyncMock()) as adk, \
+             patch("backend.agents.integrations.compute_routes", new=AsyncMock()) as routes:
+            client = factory.return_value.__aenter__.return_value
+
+            async def mocked_post(url, *, json, headers):
+                content_holder["content"] = json_lib.dumps({
+                    "summary": "Synthetic report says two vehicles are stopped near the curb.",
+                    "confidence": 0.8,
+                    "evidence": json["format"]["properties"]["evidence"]["items"]["enum"][:1],
+                    "needs_review": True,
+                })
+                return response
+
+            client.post = AsyncMock(side_effect=mocked_post)
+            result = self.client.post("/api/demo/run")
+
+        self.assertEqual(result.status_code, 201)
+        incident = result.json()["incident"]
+        self.assertEqual(incident["mode"], "local_ai_synthetic_demo")
+        call_step = next(step for step in incident["trace"] if step["kind"] == "tool call · ollama.chat")
+        self.assertEqual(json.loads(call_step["output"])["inference_count"], 1)
+        client.post.assert_awaited_once()
+        body = client.post.call_args.kwargs["json"]
+        prompt = body["messages"][1]["content"]
+        self.assertIn("Synthetic demo report", prompt)
+        self.assertNotIn(incident["report_fingerprint"], prompt)
+        self.assertNotIn("report_fingerprint", prompt)
+        self.assertEqual(incident["routes"], [])
+        self.assertFalse(json.loads(next(step for step in incident["trace"] if step["kind"].startswith("review loop"))["output"])["ready_for_human_review"])
+        gateway.assert_not_awaited()
+        adk.assert_not_awaited()
+        routes.assert_not_awaited()
+
     def test_local_ollama_failure_stops_without_retry_or_remote_fallback(self):
         with patch.dict(os.environ, {"ROADGUARD_LOCAL_OLLAMA_ENABLED": "true"}, clear=True), \
              patch("backend.agents._ollama_specialist", new=AsyncMock(side_effect=TimeoutError("local timeout"))) as ollama, \
@@ -91,6 +137,9 @@ class RoadGuardWorkflowTests(unittest.TestCase):
         self.assertEqual(len(handoffs), 6)
         self.assertTrue(all(step["state"] == "blocked" for step in handoffs))
         self.assertEqual(len([step for step in incident["trace"] if step["kind"] == "tool call · ollama.chat"]), 1)
+        failed_call = next(step for step in incident["trace"] if step["kind"] == "tool call · ollama.chat")
+        self.assertTrue(json.loads(failed_call["input"])["tool_attempted"])
+        self.assertNotIn("inference_count", json.loads(failed_call["input"]))
         self.assertEqual(incident["routes"], [])
         ollama.assert_awaited_once()
         gateway.assert_not_awaited()

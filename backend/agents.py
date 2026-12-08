@@ -152,7 +152,7 @@ async def run_workflow(incident: dict[str, Any], *, simulation: bool = False, ga
                           evidence=sorted(allowed_refs), evidence_provenance=provenance,
                           prior_findings=findings, status="ready" if verified else "needs_review")
         context = {"handoff": handoff.model_dump(),
-                   "incident": {k: incident.get(k) for k in ["id", "title", "location", "description", "lat", "lng", "source"]},
+                   "incident": {k: incident.get(k) for k in ["id", "title", "location", "description", "lat", "lng", "source", "report_fingerprint"]},
                    "verified": verified, "routes": routes, "mode": "synthetic_demo" if simulation else ("live_ai" if live_ai else "live_services_unavailable")}
         handoff_input = f"Handoff {index + 1}/6 · {name} · Goal: {handoff.goal}"
         start = time.monotonic()
@@ -214,9 +214,9 @@ async def run_workflow(incident: dict[str, Any], *, simulation: bool = False, ga
                 if ollama_call_attempted:
                     trace.append(_step(name, "tool call · ollama.chat",
                                        json.dumps({"endpoint": integrations.LOCAL_OLLAMA_URL, "model": integrations.LOCAL_OLLAMA_MODEL,
-                                                   "fixture": "built-in synthetic demo", "inference_count": 1}),
+                                                   "fixture": "built-in synthetic demo", "tool_attempted": True}),
                                        {"status": "failed", "error_type": type(exc).__name__},
-                                       "Local inference failed; no retry or remote-provider fallback was attempted.", "blocked"))
+                                       "The single allowed local tool attempt did not return validated output; no retry or remote-provider fallback was attempted.", "blocked"))
             timed_out = isinstance(exc, (TimeoutError, asyncio.TimeoutError))
             failure = f"{name} timed out" if timed_out else f"{name} failed ({type(exc).__name__})"
             workflow_failure = failure
