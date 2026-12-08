@@ -499,7 +499,7 @@ if (FRONTEND_DIST / "assets").is_dir():
 @app.get("/")
 def root():
     index = FRONTEND_DIST / "index.html"
-    if index.is_file(): return FileResponse(index)
+    if index.is_file(): return FileResponse(index, headers={"Cache-Control": "no-store, no-cache, must-revalidate"})
     return {"name": "RoadGuard AI", "docs": "/docs", "status": "ok"}
 
 
@@ -514,5 +514,5 @@ def frontend_asset(asset_path: str):
         raise HTTPException(status_code=404, detail="Not found")
     if requested.is_file(): return FileResponse(requested)
     index = root / "index.html"
-    if index.is_file(): return FileResponse(index)
+    if index.is_file(): return FileResponse(index, headers={"Cache-Control": "no-store, no-cache, must-revalidate"})
     raise HTTPException(status_code=404, detail="Frontend build not found")

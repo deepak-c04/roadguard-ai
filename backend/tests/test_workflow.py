@@ -272,8 +272,10 @@ class RoadGuardWorkflowTests(unittest.TestCase):
         deep_link = self.client.get("/operator/incidents")
         self.assertEqual(root.status_code, 200)
         self.assertIn('id="root"', root.text)
+        self.assertIn("no-store", root.headers.get("cache-control", ""))
         self.assertEqual(deep_link.status_code, 200)
         self.assertIn('id="root"', deep_link.text)
+        self.assertIn("no-store", deep_link.headers.get("cache-control", ""))
 
     def test_route_tool_requires_explicit_destination_and_real_key(self):
         result = asyncio.run(integrations.compute_routes((17.4, 78.4), (17.5, 78.5)))
