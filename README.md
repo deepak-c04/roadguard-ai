@@ -85,6 +85,8 @@ This is a prototype, not an emergency alerting service. Local SQLite is enabled 
 
 ## No-cost demo deployment
 
+**Current status:** no hosted service is deployed. Render sign-in was unavailable, and Cloudflare is not a drop-in host for this checkout: deploying there requires replacing SQLite persistence with D1 and verifying/migrating the Firebase Admin and Google ADK runtime integrations. No Cloudflare resources or billing settings were changed. See [submission hosting assessment](SUBMISSION.md#release-status) for the official documentation and exact constraints.
+
 The included [Render Blueprint](render.yaml) selects Render's Free web service plan and builds the React UI and FastAPI backend into one container. It does not add a database, attach a disk, configure secrets, or enable billing. Render Free web services sleep after 15 minutes idle and use ephemeral filesystems; SQLite records can disappear on restart, redeploy, or sleep. Treat it only as a synthetic demo. For durable hosted records, configure Firebase/Firestore separately and keep its server credentials out of GitHub. Live Google/Gemini usage can incur external API costs, so this blueprint leaves those integrations unconfigured.
 
 To deploy, connect the public GitHub repository to Render, choose **New → Blueprint**, select the repository, and keep the `free` plan from `render.yaml`. Do not add paid resources or a payment method. Live integrations remain unavailable until an operator adds restricted credentials in Render's environment settings and verifies successful calls.
