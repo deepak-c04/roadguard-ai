@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity, AlertTriangle, ArrowDownRight, ArrowRight, Bell, Check,
   CheckCheck, ChevronDown, CircleHelp, Clock3, Command, Crosshair,
@@ -39,6 +39,7 @@ function App() {
   const [authToken, setAuthToken] = useState('')
   const [confirmReportedPin, setConfirmReportedPin] = useState(false)
   const [mapImageError, setMapImageError] = useState(false)
+  const menuButtonRef = useRef<HTMLButtonElement>(null)
 
   const load = async () => {
     try {
@@ -51,12 +52,31 @@ function App() {
     } catch (e) { setError(e instanceof Error ? e.message : 'API unavailable') }
   }
   useEffect(() => { void load(); const timer = setInterval(load, 12000); return () => clearInterval(timer) }, [])
+  useEffect(() => {
+    if (!menuOpen) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      setMenuOpen(false)
+      window.setTimeout(() => menuButtonRef.current?.focus(), 50)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [menuOpen])
 
   const selected = incidents.find(item => item.id === selectedId) || incidents[0]
   useEffect(() => { setMapImageError(false) }, [selectedId])
   useEffect(() => { setConfirmReportedPin(false) }, [selectedId])
   const ordered = useMemo(() => selected?.trace || [], [selected])
   const notify = (message: string) => { setToast(message); setTimeout(() => setToast(''), 3600) }
+  const openMenu = () => {
+    setMenuOpen(true)
+    window.setTimeout(() => {
+      if (document.querySelector('#operator-navigation')?.classList.contains('sidebar-open')) {
+        document.querySelector<HTMLButtonElement>('#operator-navigation .nav-item')?.focus()
+      }
+    }, 50)
+  }
+  const closeMenu = () => { setMenuOpen(false); window.setTimeout(() => menuButtonRef.current?.focus(), 0) }
   const openReport = () => {
     if (health?.hosted) { notify('Hosted intake is disabled. Use the built-in synthetic demo only.'); return }
     setShowReport(true)
@@ -106,8 +126,8 @@ function App() {
   }
 
   return <div className="app-shell">
-    <aside className={`sidebar ${menuOpen ? 'sidebar-open' : ''}`}>
-      <div className="brand"><div className="brand-icon"><ShieldCheck size={19}/></div><div><b>ROADGUARD</b><span>AI INCIDENT COMMAND</span></div><button className="icon-btn mobile-close" onClick={() => setMenuOpen(false)}><X size={18}/></button></div>
+    <aside id="operator-navigation" className={`sidebar ${menuOpen ? 'sidebar-open' : ''}`}>
+      <div className="brand"><div className="brand-icon"><ShieldCheck size={19}/></div><div><b>ROADGUARD</b><span>AI INCIDENT COMMAND</span></div><button className="icon-btn mobile-close" aria-label="Close navigation menu" onClick={closeMenu}><X size={18}/></button></div>
       <div className="workspace"><div className="workspace-avatar">HY</div><div><b>Hyderabad Control</b><span>Operations workspace</span></div><ChevronDown size={15}/></div>
       <div className="nav-label">COMMAND</div>
       <nav className="nav-list">
@@ -122,9 +142,9 @@ function App() {
         <div className="user-card"><div className="user-avatar">OP</div><div><b>Operations Desk</b><span>Standard access</span></div><MoreHorizontal size={18}/></div>
       </div>
     </aside>
-    {menuOpen && <button className="mobile-scrim" aria-label="Close menu" onClick={() => setMenuOpen(false)} />}
+    {menuOpen && <button className="mobile-scrim" aria-label="Close menu" tabIndex={-1} onClick={closeMenu} />}
     <main className="main-content">
-      <header className="topbar"><div className="crumb"><button className="icon-btn menu-toggle" onClick={() => setMenuOpen(true)}><Menu size={19}/></button><span>Operations</span><span className="slash">/</span><b>{health?.hosted ? 'Synthetic demo' : 'Local overview'}</b></div><div className="top-actions"><div className="system-status"><span className="pulse-dot"/> {health?.hosted ? 'HOSTED DEMO · STATUS ONLY' : health?.mode === 'live_credentials_configured' ? 'SERVICES CONFIGURED' : 'DEMO MODE · API ONLINE'}</div><button className="icon-btn notifications" onClick={() => notify('No new notifications')} aria-label="Notifications"><Bell size={18}/><i/></button><div className="top-avatar">OP</div></div></header>
+      <header className="topbar"><div className="crumb"><button ref={menuButtonRef} className="icon-btn menu-toggle" aria-label="Open navigation menu" aria-expanded={menuOpen} aria-controls="operator-navigation" onClick={openMenu}><Menu size={19}/></button><span>Operations</span><span className="slash">/</span><b>{health?.hosted ? 'Synthetic demo' : 'Local overview'}</b></div><div className="top-actions"><div className="system-status"><span className="pulse-dot"/> {health?.hosted ? 'HOSTED DEMO · STATUS ONLY' : health?.mode === 'live_credentials_configured' ? 'SERVICES CONFIGURED' : 'DEMO MODE · API ONLINE'}</div><button className="icon-btn notifications" onClick={() => notify('No new notifications')} aria-label="Notifications"><Bell size={18}/><i/></button><div className="top-avatar">OP</div></div></header>
       <section className="page-heading"><div><div className="eyebrow"><span className="live-indicator"/> {health?.mode === 'live_credentials_configured' ? 'CREDENTIALS CONFIGURED · CALLS UNVERIFIED' : 'DEMO MODE · SERVICES NOT CONFIGURED'} <span className="sep">·</span> SYNTHETIC DATA</div><h1>Incident command</h1><p>Coordinate response with verified information and human oversight.</p></div><div className="heading-actions"><button className="btn btn-secondary" disabled={health?.hosted} onClick={openReport}><FileText size={16}/> {health?.hosted ? 'Report intake disabled' : 'Report incident'}</button><button className="btn btn-primary" disabled={busy} onClick={runDemo}><RefreshCw size={15} className={busy ? 'spin' : ''}/> {busy ? 'Running workflow…' : 'Run demo flow'}</button></div></section>
       <div className="notice-bar"><div className="notice-icon"><Shield size={16}/></div><div><b>Safety controls active</b><span>Every official alert requires authorized human approval. Demo channels are simulated.</span></div><span className="notice-state">ENFORCED</span></div>
       {health?.hosted && <div className="demo-warning hosted-demo-notice"><AlertTriangle size={16}/><span><b>Hosted AI is synthetic-demo only.</b> The NVIDIA Free endpoint logs prompts and outputs and is not for sensitive or production use. Only the built-in sample may be sent; real report intake is disabled.</span></div>}
