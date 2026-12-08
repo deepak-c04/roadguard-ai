@@ -64,7 +64,11 @@ class ServerlessAdapterTests(unittest.TestCase):
         with patch.dict(os.environ, {"DATABASE_URL": "postgresql://fixture.invalid/roadguard"}), patch.object(store, "_postgres_connect", return_value=connection):
             store.initialize()
             store.initialize()
-        self.assertEqual(connection.__enter__.return_value.execute.call_count, len(statements) * 2)
+        calls = connection.__enter__.return_value.execute.call_args_list
+        lock = ("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", ("roadguard:neon-schema",))
+        self.assertEqual(calls[0].args, lock)
+        self.assertEqual(calls[len(statements) + 1].args, lock)
+        self.assertEqual(len(calls), (len(statements) + 1) * 2)
 
     def test_vercel_without_database_fails_closed_without_sqlite_fallback(self):
         db_path = Path(self.tempdir.name) / "must-not-exist.sqlite"

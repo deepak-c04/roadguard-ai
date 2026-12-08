@@ -74,6 +74,13 @@ def initialize() -> None:
     if using_postgres():
         try:
             with _postgres_connect() as db:
+                # Multiple serverless cold starts may initialize together. A
+                # transaction-scoped lock prevents concurrent CREATE INDEX
+                # catalog races while keeping repeat startup migrations safe.
+                db.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                    ("roadguard:neon-schema",),
+                )
                 for statement in MIGRATION.read_text(encoding="utf-8").split(";"):
                     if statement.strip():
                         db.execute(statement)
