@@ -13,16 +13,16 @@
 
 ## Validation
 
-- Tested source commit: `a8b845e97a6a2ad9941ab28f7d0741b56beb5cb2` on `feat/vercel-neon-free-adapter` (recording and documentation do not change application source).
-- `npm run build` — passed after the race/replay changes; Vite 8.4.1 produced the client bundle.
-- `.venv/bin/python -m unittest discover -s backend/tests -v` — 41 tests passed (11 workflow + 16 serverless-adapter + 14 adversarial/race scenarios).
+- Tested source commit: `d8e9b6a79fd3762ac0bacf02b4067529013de428` on `feat/vercel-neon-free-adapter` (recording and documentation do not change application source).
+- `npm run build` — passed after revision-binding changes; Vite 8.4.1 produced the client bundle.
+- `.venv/bin/python -m unittest discover -s backend/tests -v` — 45 tests passed (11 workflow + 16 serverless-adapter + 18 adversarial/race scenarios).
 - `.venv/bin/python -m compileall -q backend app.py scripts/hosted-mode-smoke-server.py scripts/demo-recording-server.py`, `python3 -m json.tool vercel.json`, `node --check scripts/hosted-mode-smoke.mjs`, `node --check scripts/record-demo-video.mjs`, and `git diff --check` — passed.
 - `node scripts/hosted-mode-smoke.mjs` with `.venv/bin/python scripts/hosted-mode-smoke-server.py` running — local `VERCEL=1` browser emulation passed. Hosted prompt/output disclosure visible; report control disabled; synthetic public report POST returned 403; six mocked handoffs rendered; pin-confirmation control visible and disabled without Firebase; approval returned `published=false` and `simulation_only`; synthetic resolution recorded; 1440 px and 390 px layouts had no horizontal overflow; sixth handoff reachable at 390 px; zero page errors or non-local request origins. AI/database adapters were local mocks; no live service call.
-- `.venv/bin/python -m unittest backend.tests.test_adversarial_scenarios -v` — 14/14 synthetic adversarial/race cases passed, including concurrent duplicate intake, receipt-preserving writes, concurrent/replayed verification and approval, repeated resolution, and route-version mismatch.
+- `.venv/bin/python -m unittest backend.tests.test_adversarial_scenarios -v` — 18/18 synthetic adversarial/race cases passed, including concurrent duplicate intake, receipt-preserving writes, concurrent/replayed verification and approval, repeated resolution, route-version mismatch, fact-revision invalidation, and in-flight route-response discard.
 - Local recording: `.venv/bin/python scripts/demo-recording-server.py` plus `node scripts/record-demo-video.mjs` — synthetic report, duplicate replay, six-agent timeline, blocked route gate, simulation-only approval and resolution; zero page errors and zero non-local request origins.
 - `ffprobe` — H.264, 1440×960, 25 fps, 191.28 seconds (3:11), 4,125,438 bytes; `ffmpeg -v error -i outputs/roadguard-demo.mp4 -f null -` — full-file decode passed. Start (00:00:02), middle (00:01:48) and end frames were extracted and visually inspected.
 
-The tests use deterministic simulation only in demo/test paths; adapter tests mock the external AI/DB boundaries and send no requests. The refreshed video records the current application source commit above using a credential-cleared local server; it contains synthetic data and does not show a hosted Vercel request.
+The tests use deterministic simulation only in demo/test paths; adapter tests mock the external AI/DB boundaries and send no requests. The video was captured from source commit `a8b845e97a6a2ad9941ab28f7d0741b56beb5cb2`, before the backend-only revision-binding audit at the tested source commit above. It contains synthetic data and does not show a hosted Vercel request or demonstrate the later revision invalidation behavior.
 
 ## Live-service status
 
@@ -40,7 +40,7 @@ RoadGuard AI turns fragmented accident reports into a traceable, human-governed 
 2. **0:25–1:15 — Run the synthetic case.** Select **Run demo flow**. Expand several timeline entries to show plan, input/output, observation and source ID. Scroll the six specialist handoffs; call out that the route gate blocks on absent police verification and no route was fabricated.
 3. **1:15–1:55 — Show human controls.** Point to the Firebase-disabled police-verification panel and the explicit reported-pin checkbox. Show that channels are simulated and a demo approval records no dispatch.
 4. **1:55–2:35 — Show the hostile cases.** Run `.venv/bin/python -m unittest backend.tests.test_adversarial_scenarios -v`. Summarize the conflicting-report, duplicate, stale-route, timeout, provenance-spoof and approval-bypass cases; their trace gates say what was blocked and why.
-5. **2:35–3:00 — Close with evidence and limits.** State the 41-test backend pass and production UI build. Clarify there are no live Google credentials, live traffic calls, alert dispatches, or hosted deployment.
+5. **2:35–3:00 — Close with evidence and limits.** State the 45-test backend pass and production UI build. Clarify there are no live Google credentials, live traffic calls, alert dispatches, or hosted deployment.
 
 ### Three evidence-backed differentiators
 
