@@ -117,8 +117,8 @@ await pause(16000)
 
 await scrollTop()
 await caption(recordLocalOllama
-  ? 'ROADGUARD AI  ·  62 backend tests  ·  ONE LOCAL INFERENCE  ·  no Maps, Firebase, traffic feed or alert dispatch shown.'
-  : 'ROADGUARD AI  ·  62 backend tests  ·  no live Gemini, Maps, Firebase, traffic feed, hosted inference or alert dispatch shown.')
+  ? 'ROADGUARD AI  ·  63 backend tests  ·  ONE LOCAL INFERENCE  ·  no Maps, Firebase, traffic feed or alert dispatch shown.'
+  : 'ROADGUARD AI  ·  63 backend tests  ·  no live Gemini, Maps, Firebase, traffic feed, hosted inference or alert dispatch shown.')
 await pause(15000)
 if (errors.length) throw new Error(`Browser errors: ${errors.join('; ')}`)
 if (externalRequests.length) throw new Error(`Non-local requests occurred: ${externalRequests.join('; ')}`)
@@ -127,5 +127,6 @@ await context.close()
 const webmPath = `${recordings}/roadguard-current-demo.webm`
 await video.saveAs(webmPath)
 await browser.close()
-await execFileAsync('ffmpeg', ['-y', '-i', webmPath, '-an', '-c:v', 'libx264', '-preset', 'medium', '-crf', '21', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', 'outputs/roadguard-demo.mp4'])
-console.log(JSON.stringify({ video: 'outputs/roadguard-demo.mp4', source: webmPath, title: await page.title().catch(() => 'RoadGuard AI | Incident Command'), pageErrors: errors, externalRequests }, null, 2))
+const outputPath = `${recordings}/roadguard-demo-deterministic.mp4`
+await execFileAsync('ffmpeg', ['-y', '-i', webmPath, '-an', '-c:v', 'libx264', '-preset', 'medium', '-crf', '21', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', outputPath])
+console.log(JSON.stringify({ video: outputPath, source: webmPath, title: await page.title().catch(() => 'RoadGuard AI | Incident Command'), pageErrors: errors, externalRequests }, null, 2))
