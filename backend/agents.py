@@ -85,6 +85,7 @@ async def run_workflow(incident: dict[str, Any], *, simulation: bool = False) ->
     verified = incident.get("verification") == "verified"
     location_verified = incident.get("location_verified") is True
     workflow_failure: str | None = None
+    route_version = int(incident.get("route_version", 0))
     provenance = list(incident.get("evidence_provenance", []))
     if not provenance:
         fallback_ref = f"report:{(incident.get('report_fingerprint') or incident['id'])[:16]}"
@@ -181,14 +182,26 @@ async def run_workflow(incident: dict[str, Any], *, simulation: bool = False) ->
                                    "Routes request blocked: reported coordinates are user-supplied and not confirmed by traffic police.", "blocked"))
             elif incident.get("destination_lat") is not None and incident.get("destination_lng") is not None:
                 try:
+                    route_version += 1
+                    route_request_id = uuid4().hex
+                    incident["route_version"] = route_version
+                    incident["route_request_id"] = route_request_id
                     result = await integrations.compute_routes((incident["lat"], incident["lng"]), (incident["destination_lat"], incident["destination_lng"]))
-                    routes = result.get("routes", []) if result.get("status") == "live" else []
+                    version_matches = result.get("route_version", route_version) == route_version
+                    request_matches = result.get("request_id", route_request_id) == route_request_id
+                    freshness_matches = version_matches and request_matches
+                    routes = result.get("routes", []) if result.get("status") == "live" and freshness_matches else []
                     if routes:
                         route_ref = f"google-routes:{incident['id']}"
                         provenance.append({"id": route_ref, "source": "google_routes_api", "trust": "live_response", "fields": ["route_options"]})
                         allowed_refs.add(route_ref)
-                    trace.append(_step("Alternative Route Planner", "tool call · google_routes.computeRoutes", json.dumps({"origin": [incident["lat"], incident["lng"]], "destination": [incident["destination_lat"], incident["destination_lng"]]}), {**result, "routes": routes},
-                                       "Live Google Routes response received." if routes else f"No route recommendation accepted: {result.get('reason', 'response was unavailable, stale, or contained no current routes')}.", "done" if routes else "blocked"))
+                    response_record = {**result, "request_id": route_request_id, "route_version": route_version,
+                                       "freshness_matches": freshness_matches, "routes": routes}
+                    observation = ("Live Google Routes response received for the current request version." if routes else
+                                   "Route response version/request ID mismatch; stale route payload discarded." if not freshness_matches else
+                                   f"No route recommendation accepted: {result.get('reason', 'response was unavailable, stale, or contained no current routes')}.")
+                    trace.append(_step("Alternative Route Planner", "tool call · google_routes.computeRoutes", json.dumps({"origin": [incident["lat"], incident["lng"]], "destination": [incident["destination_lat"], incident["destination_lng"]], "request_id": route_request_id, "route_version": route_version}), response_record,
+                                       observation, "done" if routes else "blocked"))
                 except Exception as exc:
                     routes = []
                     trace.append(_step("Alternative Route Planner", "tool call · google_routes.computeRoutes", "Explicit destination supplied after police verification", {"status": "error", "routes": []},

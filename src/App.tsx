@@ -79,7 +79,7 @@ function App() {
     if (health?.hosted) { setBusy(false); setError('Hosted report intake is disabled. Use the built-in synthetic demo only.'); return }
     try {
       const result = await post('/api/reports', { ...report, lat: Number(report.lat), lng: Number(report.lng), destination_lat: report.destination_lat ? Number(report.destination_lat) : null, destination_lng: report.destination_lng ? Number(report.destination_lng) : null })
-      await load(); setSelectedId(result.incident.id); setShowReport(false); notify('Report saved; analysis started.')
+      await load(); setSelectedId(result.incident.id); setShowReport(false); notify(result.duplicate ? 'Exact duplicate matched; existing incident reused and not counted as corroboration.' : 'Report saved; analysis started.')
     } catch (e) { setError(e instanceof Error ? e.message : 'Report could not be submitted') }
     finally { setBusy(false) }
   }

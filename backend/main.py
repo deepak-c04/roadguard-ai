@@ -4,6 +4,8 @@ import time
 import hashlib
 import json
 import re
+import copy
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
@@ -125,32 +127,6 @@ async def _create_report(payload: PublicReport, *, simulation: bool = False) -> 
         "destination_lat": payload.destination_lat, "destination_lng": payload.destination_lng,
     }
     fingerprint = hashlib.sha256(json.dumps(normalized, sort_keys=True).encode()).hexdigest()
-    if not simulation:
-        now = datetime.now(timezone.utc)
-        duplicate = None
-        for item in store.all_incidents():
-            if item.get("source") != "public_report" or item.get("report_fingerprint") != fingerprint or item.get("status") == "resolved":
-                continue
-            try:
-                created = datetime.fromisoformat(item.get("created_at", ""))
-                created = created.replace(tzinfo=timezone.utc) if created.tzinfo is None else created
-                if 0 <= (now - created).total_seconds() <= 900:
-                    duplicate = item
-                    break
-            except (TypeError, ValueError):
-                continue
-        if duplicate:
-            duplicate["duplicate_report_count"] = int(duplicate.get("duplicate_report_count", 0)) + 1
-            duplicate.setdefault("trace", []).append({
-                "id": uuid4().hex[:8], "agent": "Duplicate Report Guard", "kind": "duplicate intake gate",
-                "input": f"Fingerprint {fingerprint[:16]} matches {duplicate['id']}",
-                "output": json.dumps({"status": "blocked", "independent_evidence_added": False}),
-                "observation": "Exact normalized report duplicate; not counted as independent corroboration and no agent, route, or alert work was repeated.",
-                "state": "blocked", "at": datetime.now(timezone.utc).isoformat(),
-            })
-            store.save(duplicate)
-            duplicate["duplicate_submission"] = True
-            return duplicate
     evidence_ref = f"report:{fingerprint[:16]}"
     incident_id = "RG-" + uuid4().hex[:7].upper()
     evidence_provenance = [{"id": evidence_ref, "source": "public_report", "trust": "unverified_claim",
@@ -165,7 +141,37 @@ async def _create_report(payload: PublicReport, *, simulation: bool = False) -> 
                         destination_lat=payload.destination_lat, destination_lng=payload.destination_lng,
                         report_fingerprint=fingerprint,
                         evidence_provenance=evidence_provenance).model_dump()
-    store.save(incident)
+
+    with (nullcontext() if simulation else store.report_fingerprint_lock(fingerprint)):
+        if not simulation:
+            now = datetime.now(timezone.utc)
+            duplicate = None
+            for item in store.all_incidents():
+                if item.get("source") != "public_report" or item.get("report_fingerprint") != fingerprint or item.get("status") == "resolved":
+                    continue
+                try:
+                    created = datetime.fromisoformat(item.get("created_at", ""))
+                    created = created.replace(tzinfo=timezone.utc) if created.tzinfo is None else created
+                    if 0 <= (now - created).total_seconds() <= 900:
+                        duplicate = item
+                        break
+                except (TypeError, ValueError):
+                    continue
+            if duplicate:
+                with store.incident_action_lock(duplicate["id"]):
+                    duplicate = store.get(duplicate["id"]) or duplicate
+                    duplicate["duplicate_report_count"] = int(duplicate.get("duplicate_report_count", 0)) + 1
+                    duplicate.setdefault("trace", []).append({
+                        "id": uuid4().hex[:8], "agent": "Duplicate Report Guard", "kind": "duplicate intake gate",
+                        "input": f"Fingerprint {fingerprint[:16]} matches {duplicate['id']}",
+                        "output": json.dumps({"status": "blocked", "independent_evidence_added": False}),
+                        "observation": "Exact normalized report duplicate; not counted as independent corroboration and no agent, route, or alert work was repeated.",
+                        "state": "blocked", "at": datetime.now(timezone.utc).isoformat(),
+                    })
+                    store.save(duplicate)
+                    duplicate["duplicate_submission"] = True
+                    return duplicate
+        store.save(incident)
     incident = await agents.run_workflow(incident, simulation=simulation)
     store.save(incident)
     try: firestore_state = integrations.persist_firestore(incident)
@@ -198,73 +204,116 @@ async def run_demo(request: Request) -> dict[str, Any]:
 async def verify_incident(incident_id: str, request: Request, payload: OfficerVerification = Body(default=OfficerVerification()), authorization: str | None = Header(default=None)) -> dict[str, Any]:
     _consume_quota(request, "verification", limit=10, window_seconds=86400, burst_limit=3)
     claims = _authority(authorization, ("traffic_police",))
-    incident = _get_incident(incident_id)
+    with store.incident_action_lock(incident_id):
+        current = _get_incident(incident_id)
+        confirm_pin = current.get("location_verified") is True or payload.confirm_reported_pin
+        if current.get("verification") == "verified" and current.get("location_verified") is confirm_pin and not current.get("verification_in_progress"):
+            return {"incident": current, "verified": True, "replayed": True}
+        progress = current.get("verification_in_progress")
+        if progress:
+            try:
+                started = datetime.fromisoformat(progress["started_at"])
+                if (datetime.now(timezone.utc) - started).total_seconds() < 300:
+                    raise HTTPException(status_code=409, detail="Verification workflow is already in progress")
+            except (KeyError, TypeError, ValueError):
+                raise HTTPException(status_code=409, detail="Verification workflow state is uncertain; retry after operator review")
+        request_id = uuid4().hex
+        current["verification_in_progress"] = {"id": request_id, "started_at": datetime.now(timezone.utc).isoformat()}
+        store.save(current)
+        incident = copy.deepcopy(current)
+
     incident["verification"] = "verified"
     incident["verified_by"] = str(claims.get("uid", "authorized_operator"))
     incident["verified_at"] = datetime.now(timezone.utc).isoformat()
-    incident["location_verified"] = bool(payload.confirm_reported_pin)
-    incident.setdefault("evidence_provenance", []).append({
-        "id": f"police-verification:{incident['id']}", "source": "authorized_traffic_police",
-        "trust": "authorized_attestation", "uid": str(claims.get("uid", "authorized_operator")),
-        "verified_at": incident["verified_at"], "fields": ["incident_identity"] + (["reported_coordinates"] if payload.confirm_reported_pin else []),
-    })
+    incident["location_verified"] = bool(confirm_pin)
+    existing_attestation = next((item for item in incident.setdefault("evidence_provenance", []) if item.get("id") == f"police-verification:{incident_id}"), None)
+    attestation = {"id": f"police-verification:{incident_id}", "source": "authorized_traffic_police",
+                   "trust": "authorized_attestation", "uid": str(claims.get("uid", "authorized_operator")),
+                   "verified_at": incident["verified_at"], "fields": ["incident_identity"] + (["reported_coordinates"] if confirm_pin else [])}
+    if existing_attestation:
+        existing_attestation.update(attestation)
+    else:
+        incident["evidence_provenance"].append(attestation)
     if incident["status"] == "needs_verification": incident["status"] = "awaiting_review"
-    incident = await agents.run_workflow(incident)
-    incident["verification"] = "verified"
-    incident["verified_by"] = str(claims.get("uid", "authorized_operator"))
-    incident["verified_at"] = datetime.now(timezone.utc).isoformat()
-    incident["location_verified"] = bool(payload.confirm_reported_pin)
-    store.save(incident)
-    return {"incident": incident, "verified": True}
+    try:
+        incident = await agents.run_workflow(incident)
+    except Exception:
+        with store.incident_action_lock(incident_id):
+            latest = _get_incident(incident_id)
+            if (latest.get("verification_in_progress") or {}).get("id") == request_id:
+                latest.pop("verification_in_progress", None)
+                store.save(latest)
+        raise
+
+    with store.incident_action_lock(incident_id):
+        latest = _get_incident(incident_id)
+        if (latest.get("verification_in_progress") or {}).get("id") != request_id:
+            return {"incident": latest, "verified": latest.get("verification") == "verified", "replayed": True, "stale_workflow_discarded": True}
+        incident.pop("verification_in_progress", None)
+        incident["verification"] = "verified"
+        incident["verified_by"] = str(claims.get("uid", "authorized_operator"))
+        incident["location_verified"] = bool(confirm_pin)
+        store.save(incident)
+        return {"incident": incident, "verified": True, "replayed": False}
 
 
 @app.post("/api/incidents/{incident_id}/approve-alerts")
 def approve_alerts(incident_id: str, payload: dict[str, Any], authorization: str | None = Header(default=None)) -> dict[str, Any]:
-    incident = _get_incident(incident_id)
+    initial = _get_incident(incident_id)
     claims = None
-    if incident.get("source") != "synthetic_demo":
+    needs_authority = initial.get("source") != "synthetic_demo" or integrations.service_status()["firebase"]
+    if needs_authority:
         claims = _authority(authorization, ("traffic_police", "alert_approver"))
-    if payload.get("approved") is not True:
-        raise HTTPException(status_code=400, detail="Set approved=true to record the review decision")
-    if incident.get("source") != "synthetic_demo":
-        if incident.get("verification") != "verified":
-            raise HTTPException(status_code=409, detail="Alert approval blocked: authorized traffic-police verification is required")
-        review_step = next((step for step in reversed(incident.get("trace", [])) if step.get("kind", "").startswith("review loop")), None)
-        try:
-            review_ready = bool(json.loads(review_step.get("output", "{}" )).get("ready_for_human_review")) if review_step else False
-        except (ValueError, TypeError, AttributeError):
-            review_ready = False
-        if not review_ready:
-            raise HTTPException(status_code=409, detail="Alert approval blocked: safety review is absent or failed; inspect the agent trace")
-    if incident.get("source") != "synthetic_demo" or integrations.service_status()["firebase"]:
-        incident["approved_by"] = str(claims.get("uid", "authorized_operator"))
-    else:
-        incident["approved_by"] = "local_human_demo_review"
-    incident["alert_state"] = "approved_simulated"
-    incident["alert_approved_at"] = datetime.now(timezone.utc).isoformat()
-    incident["external_dispatch"] = "not_configured"
-    store.save(incident)
-    return {"incident": incident, "published": False, "channels": "simulation_only"}
+    with store.incident_action_lock(incident_id):
+        incident = _get_incident(incident_id)
+        if payload.get("approved") is not True:
+            raise HTTPException(status_code=400, detail="Set approved=true to record the review decision")
+        if incident.get("alert_state") == "approved_simulated":
+            return {"incident": incident, "published": False, "channels": "simulation_only", "replayed": True}
+        if incident.get("source") != "synthetic_demo":
+            if incident.get("verification") != "verified":
+                raise HTTPException(status_code=409, detail="Alert approval blocked: authorized traffic-police verification is required")
+            review_step = next((step for step in reversed(incident.get("trace", [])) if step.get("kind", "").startswith("review loop")), None)
+            try:
+                review_ready = bool(json.loads(review_step.get("output", "{}")).get("ready_for_human_review")) if review_step else False
+            except (ValueError, TypeError, AttributeError):
+                review_ready = False
+            if not review_ready:
+                raise HTTPException(status_code=409, detail="Alert approval blocked: safety review is absent or failed; inspect the agent trace")
+        incident["approved_by"] = str(claims.get("uid", "authorized_operator")) if needs_authority else "local_human_demo_review"
+        incident["alert_state"] = "approved_simulated"
+        incident["alert_approved_at"] = datetime.now(timezone.utc).isoformat()
+        incident["external_dispatch"] = "not_configured"
+        store.save(incident)
+        return {"incident": incident, "published": False, "channels": "simulation_only", "replayed": False}
 
 
 @app.post("/api/incidents/{incident_id}/resolve")
 def resolve_incident(incident_id: str, payload: dict[str, Any], authorization: str | None = Header(default=None)) -> dict[str, Any]:
-    incident = _get_incident(incident_id)
+    initial = _get_incident(incident_id)
     note = str(payload.get("resolution_note", "")).strip()
     if len(note) < 8 or len(note) > 500:
         raise HTTPException(status_code=400, detail="A resolution note of 8–500 characters is required")
-    if incident.get("source") != "synthetic_demo" or integrations.service_status()["firebase"]:
+    needs_authority = initial.get("source") != "synthetic_demo" or integrations.service_status()["firebase"]
+    claims = None
+    if needs_authority:
         claims = _authority(authorization, ("traffic_police",))
-        incident["resolved_by"] = str(claims.get("uid", "authorized_operator"))
-    else:
-        incident["resolved_by"] = "local_human_demo_review"
-    incident["resolution_note"] = note
-    incident["resolved_at"] = datetime.now(timezone.utc).isoformat()
-    incident["status"] = "resolved"
-    store.save(incident)
-    try: integrations.persist_firestore(incident)
-    except Exception: logging.exception("Firestore resolution mirror failed")
-    return {"incident": incident, "resolved": True}
+    with store.incident_action_lock(incident_id):
+        incident = _get_incident(incident_id)
+        if incident.get("verification_in_progress"):
+            raise HTTPException(status_code=409, detail="Resolution blocked while incident verification is in progress")
+        if incident.get("status") == "resolved":
+            if incident.get("resolution_note") == note:
+                return {"incident": incident, "resolved": True, "replayed": True}
+            raise HTTPException(status_code=409, detail="Incident is already resolved; submit a new report for a new event")
+        incident["resolved_by"] = str(claims.get("uid", "authorized_operator")) if needs_authority else "local_human_demo_review"
+        incident["resolution_note"] = note
+        incident["resolved_at"] = datetime.now(timezone.utc).isoformat()
+        incident["status"] = "resolved"
+        store.save(incident)
+        try: integrations.persist_firestore(incident)
+        except Exception: logging.exception("Firestore resolution mirror failed")
+        return {"incident": incident, "resolved": True, "replayed": False}
 
 
 if (FRONTEND_DIST / "assets").is_dir():

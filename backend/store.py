@@ -3,17 +3,45 @@ import hashlib
 import json
 import os
 import sqlite3
+import threading
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 
 DB_PATH = os.getenv("ROADGUARD_DB_PATH", str(Path(__file__).resolve().parent.parent / "roadguard.db"))
 MIGRATION = Path(__file__).resolve().parent / "migrations" / "001_neon.sql"
+_LOCAL_LOCKS = tuple(threading.RLock() for _ in range(64))
 
 
 class StoreUnavailable(RuntimeError):
     pass
+
+
+@contextmanager
+def transaction_lock(key: str):
+    """Serialize a short state transition across requests, including Neon instances."""
+    if using_postgres():
+        with _postgres_connect() as db:
+            try:
+                db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (key,))
+            except Exception as exc:
+                raise StoreUnavailable(f"Neon state lock failed: {type(exc).__name__}") from exc
+            yield
+        return
+    if os.getenv("VERCEL"):
+        raise StoreUnavailable("DATABASE_URL is required for hosted state locks")
+    lock = _LOCAL_LOCKS[int(hashlib.sha256(key.encode()).hexdigest()[:8], 16) % len(_LOCAL_LOCKS)]
+    with lock:
+        yield
+
+
+def report_fingerprint_lock(fingerprint: str):
+    return transaction_lock(f"report:{fingerprint}")
+
+
+def incident_action_lock(incident_id: str):
+    return transaction_lock(f"incident:{incident_id}")
 
 
 def _database_url() -> str | None:
@@ -62,11 +90,22 @@ def initialize() -> None:
             db.execute("CREATE TABLE IF NOT EXISTS roadguard_rate_limits (bucket TEXT PRIMARY KEY, window_start INTEGER NOT NULL, hits INTEGER NOT NULL)")
 
 
+def _merge_duplicate_receipts(incident: dict[str, Any], previous: dict[str, Any]) -> None:
+    incident["duplicate_report_count"] = max(int(incident.get("duplicate_report_count", 0)), int(previous.get("duplicate_report_count", 0)))
+    old_receipts = [step for step in previous.get("trace", []) if step.get("kind") == "duplicate intake gate"]
+    trace = incident.setdefault("trace", [])
+    known = {step.get("id") for step in trace}
+    trace.extend(step for step in old_receipts if step.get("id") not in known)
+
+
 def save(incident: dict[str, Any]) -> None:
-    payload = json.dumps(incident, ensure_ascii=False)
     if using_postgres():
         try:
             with _postgres_connect() as db:
+                previous = db.execute("SELECT payload FROM roadguard_incidents WHERE id=%s FOR UPDATE", (incident["id"],)).fetchone()
+                if previous:
+                    _merge_duplicate_receipts(incident, _decode_payload(previous["payload"]))
+                payload = json.dumps(incident, ensure_ascii=False)
                 db.execute(
                     "INSERT INTO roadguard_incidents (id, created_at, payload) VALUES (%s, %s, %s::jsonb) "
                     "ON CONFLICT (id) DO UPDATE SET created_at=EXCLUDED.created_at, payload=EXCLUDED.payload",
@@ -81,6 +120,11 @@ def save(incident: dict[str, Any]) -> None:
         raise StoreUnavailable("DATABASE_URL is required on Vercel; SQLite fallback is disabled")
     with closing(_sqlite_connect()) as db:
         with db:
+            db.execute("BEGIN IMMEDIATE")
+            previous = db.execute("SELECT payload FROM incidents WHERE id=?", (incident["id"],)).fetchone()
+            if previous:
+                _merge_duplicate_receipts(incident, _decode_payload(previous["payload"]))
+            payload = json.dumps(incident, ensure_ascii=False)
             db.execute("INSERT INTO incidents (id, created_at, payload) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET created_at=excluded.created_at, payload=excluded.payload",
                        (incident["id"], incident["created_at"], payload))
 

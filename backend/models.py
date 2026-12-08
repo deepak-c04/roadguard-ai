@@ -65,3 +65,5 @@ class Incident(BaseModel):
     location_verified: bool = False
     report_fingerprint: str | None = None
     duplicate_report_count: int = 0
+    route_version: int = 0
+    route_request_id: str | None = None

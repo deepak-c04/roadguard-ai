@@ -209,6 +209,16 @@ class ServerlessAdapterTests(unittest.TestCase):
         with patch.dict(os.environ, env, clear=True):
             self.assertFalse(integrations.ai_gateway_ready())
 
+    def test_postgres_state_lock_uses_transaction_scoped_advisory_key_without_network(self):
+        connection = MagicMock()
+        connection.__enter__.return_value = connection
+        with patch.object(store, "using_postgres", return_value=True), patch.object(store, "_postgres_connect", return_value=connection):
+            with store.incident_action_lock("RG-SYNTHETIC"):
+                pass
+        connection.execute.assert_called_once_with(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", ("incident:RG-SYNTHETIC",)
+        )
+
     def test_hosted_report_intake_is_rejected_before_any_ai_or_database_write(self):
         request = Request({"type": "http", "method": "POST", "path": "/api/reports", "headers": [], "client": ("127.0.0.1", 1234), "server": ("test", 80), "scheme": "http", "query_string": b""})
         payload = PublicReport(title="Synthetic test", location="Test junction", description="Synthetic fixture report only.", lat=17.4, lng=78.4)

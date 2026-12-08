@@ -1,6 +1,7 @@
 """Local-only hosted-mode browser smoke with mocked AI and persistence."""
 import os
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 
 for name in (
@@ -22,6 +23,9 @@ store.save = lambda incident: records.__setitem__(incident["id"], dict(incident)
 store.get = lambda incident_id: records.get(incident_id)
 store.all_incidents = lambda: list(records.values())
 store.consume_quota = lambda *args, **kwargs: True
+# The browser harness is in-memory, so model the server-side transaction locks locally too.
+store.report_fingerprint_lock = lambda fingerprint: nullcontext()
+store.incident_action_lock = lambda incident_id: nullcontext()
 integrations.init_firebase = lambda: None
 integrations.ai_gateway_ready = lambda: True
 original_service_status = integrations.service_status

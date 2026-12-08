@@ -4,12 +4,14 @@ import json
 import os
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
 
 from backend import agents, integrations, store
+from backend import main as api
 from backend.main import app
 
 
@@ -85,6 +87,71 @@ class AdversarialScenarioTests(unittest.TestCase):
         self.assertEqual(duplicate_gate["state"], "blocked")
         self.assertIn("not counted as independent corroboration", duplicate_gate["observation"])
         self.assertEqual(len(store.all_incidents()), 1)
+
+    def test_concurrent_exact_report_posts_create_one_incident(self):
+        payload = self.report()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            responses = list(pool.map(lambda _: self.client.post("/api/reports", json=payload), range(2)))
+        self.assertCountEqual([response.status_code for response in responses], [200, 201])
+        incidents = [response.json()["incident"] for response in responses]
+        self.assertEqual(incidents[0]["id"], incidents[1]["id"])
+        self.assertEqual(len(store.all_incidents()), 1)
+        self.assertEqual(store.all_incidents()[0]["duplicate_report_count"], 1)
+
+    def test_duplicate_receipt_survives_the_original_workflow_save(self):
+        payload = self.report()
+        duplicate_once = True
+
+        async def interleaved_workflow(incident, simulation=False):
+            nonlocal duplicate_once
+            if duplicate_once:
+                duplicate_once = False
+                duplicate = await api._create_report(api.PublicReport(**payload))
+                self.assertTrue(duplicate["duplicate_submission"])
+            return incident
+
+        with patch("backend.main.agents.run_workflow", side_effect=interleaved_workflow):
+            response = self.client.post("/api/reports", json=payload)
+        self.assertEqual(response.status_code, 201)
+        incident = store.get(response.json()["incident"]["id"])
+        self.assertEqual(incident["duplicate_report_count"], 1)
+        self.assertTrue(any(step["kind"] == "duplicate intake gate" for step in incident["trace"]))
+
+    def test_concurrent_exact_verifications_start_only_one_route_workflow(self):
+        report = self.client.post("/api/reports", json=self.report()).json()["incident"]
+
+        async def routes(*_args):
+            await asyncio.sleep(0.05)
+            return {"status": "live", "routes": [{"description": "synthetic mocked route"}]}
+
+        with patch("backend.main._authority", return_value={"uid": "officer-test"}), patch("backend.agents.integrations.compute_routes", AsyncMock(side_effect=routes)) as route:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                responses = list(pool.map(lambda _: self.client.post(
+                    f"/api/incidents/{report['id']}/verify", json={"confirm_reported_pin": True},
+                    headers={"Authorization": "Bearer test"}), range(2)))
+            replay = self.client.post(f"/api/incidents/{report['id']}/verify", json={"confirm_reported_pin": True}, headers={"Authorization": "Bearer test"})
+        self.assertCountEqual([response.status_code for response in responses], [200, 409])
+        route.assert_awaited_once()
+        self.assertEqual(replay.status_code, 200)
+        self.assertTrue(replay.json()["replayed"])
+        route.assert_awaited_once()
+        final = store.get(report["id"])
+        self.assertEqual(final["route_version"], 1)
+        self.assertTrue(final["location_verified"])
+
+    def test_older_route_response_version_is_discarded(self):
+        report = self.client.post("/api/reports", json=self.report()).json()["incident"]
+        old_route = AsyncMock(return_value={"status": "live", "route_version": 0, "request_id": "older-request",
+                                            "routes": [{"description": "outdated synthetic route"}]})
+        with patch("backend.main._authority", return_value={"uid": "officer-test"}), patch("backend.agents.integrations.compute_routes", old_route):
+            response = self.client.post(f"/api/incidents/{report['id']}/verify", json={"confirm_reported_pin": True}, headers={"Authorization": "Bearer test"})
+        self.assertEqual(response.status_code, 200)
+        incident = response.json()["incident"]
+        self.assertEqual(incident["route_version"], 1)
+        self.assertEqual(incident["routes"], [])
+        trace = next(step for step in incident["trace"] if step["kind"] == "tool call · google_routes.computeRoutes")
+        self.assertEqual(trace["state"], "blocked")
+        self.assertIn("version/request ID mismatch", trace["observation"])
 
     def test_stale_routes_response_is_discarded_and_route_agent_blocked(self):
         report = self.client.post("/api/reports", json=self.report()).json()["incident"]
@@ -167,6 +234,32 @@ class AdversarialScenarioTests(unittest.TestCase):
         self.assertEqual(failed_review.status_code, 409)
         self.assertIn("safety review is absent or failed", failed_review.json()["detail"])
         self.assertNotEqual(store.get(incident["id"]).get("alert_state"), "approved_simulated")
+
+    def test_concurrent_approval_replays_one_simulated_decision(self):
+        incident = self.client.post("/api/demo/run").json()["incident"]
+        path = f"/api/incidents/{incident['id']}/approve-alerts"
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            responses = list(pool.map(lambda _: self.client.post(path, json={"approved": True}), range(2)))
+        self.assertEqual([response.status_code for response in responses], [200, 200])
+        self.assertCountEqual([response.json()["replayed"] for response in responses], [False, True])
+        self.assertEqual(len({response.json()["incident"]["alert_approved_at"] for response in responses}), 1)
+        self.assertTrue(all(response.json()["published"] is False for response in responses))
+        self.assertEqual(store.get(incident["id"])["external_dispatch"], "not_configured")
+
+    def test_repeated_resolution_is_idempotent_and_conflicting_replay_is_blocked(self):
+        incident = self.client.post("/api/demo/run").json()["incident"]
+        path = f"/api/incidents/{incident['id']}/resolve"
+        note = "Synthetic incident resolved for the demo."
+        first = self.client.post(path, json={"resolution_note": note})
+        replay = self.client.post(path, json={"resolution_note": note})
+        conflict = self.client.post(path, json={"resolution_note": "Different synthetic resolution note."})
+        self.assertEqual(first.status_code, 200)
+        self.assertFalse(first.json()["replayed"])
+        self.assertEqual(replay.status_code, 200)
+        self.assertTrue(replay.json()["replayed"])
+        self.assertEqual(first.json()["incident"]["resolved_at"], replay.json()["incident"]["resolved_at"])
+        self.assertEqual(conflict.status_code, 409)
+        self.assertEqual(store.get(incident["id"])["resolution_note"], note)
 
 
 if __name__ == "__main__":
