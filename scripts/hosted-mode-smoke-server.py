@@ -38,7 +38,7 @@ async def mock_gateway_specialist(name, instruction, context):
     return {
         "summary": f"Synthetic sample reviewed by mocked {name} adapter.",
         "confidence": 0.8,
-        "evidence": ["built-in synthetic fixture"],
+        "evidence": context.get("handoff", {}).get("evidence", [])[:1],
         "needs_review": True,
         "published": False,
     }

@@ -84,12 +84,13 @@ class RoadGuardWorkflowTests(unittest.TestCase):
         }).json()["incident"]
         route_tool = AsyncMock(return_value={"status": "live", "routes": [{"polyline": "test-encoded-route", "source": "Google Routes API"}]})
         with patch("backend.main._authority", return_value={"uid": "officer-1"}), patch("backend.agents.integrations.compute_routes", route_tool):
-            response = self.client.post(f"/api/incidents/{incident['id']}/verify", headers={"Authorization": "Bearer synthetic-test-token"})
+            response = self.client.post(f"/api/incidents/{incident['id']}/verify", json={"confirm_reported_pin": True}, headers={"Authorization": "Bearer synthetic-test-token"})
         self.assertEqual(response.status_code, 200)
         route_tool.assert_awaited_once()
         verified = response.json()["incident"]
         self.assertEqual(verified["verification"], "verified")
         self.assertEqual(verified["routes"][0]["source"], "Google Routes API")
+        self.assertTrue(any(source["source"] == "google_routes_api" for source in verified["evidence_provenance"]))
 
     def test_static_map_proxy_fails_closed_without_maps_key(self):
         response = self.client.get("/api/map/static?lat=17.4&lng=78.4")

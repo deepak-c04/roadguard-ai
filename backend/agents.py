@@ -45,7 +45,7 @@ async def _adk_specialist(name: str, instruction: str, context: dict[str, Any]) 
         name="roadguard_" + re.sub(r"\W+", "_", name.lower()).strip("_"),
         model=os.getenv("ROADGUARD_GEMINI_MODEL", "gemini-2.5-flash"),
         description=name,
-        instruction=instruction + " Return a short JSON object with keys summary, confidence, evidence, and needs_review. Never claim to call an external service.",
+        instruction=instruction + " Return a short JSON object with keys summary, confidence, evidence, and needs_review. In evidence, cite only exact source IDs from handoff.evidence_provenance; never invent source IDs. Never claim to call an external service.",
     )
     service = InMemorySessionService()
     app_name, user_id, session_id = "roadguard", "incident-operator", str(uuid4())
@@ -83,9 +83,41 @@ async def run_workflow(incident: dict[str, Any], *, simulation: bool = False) ->
     gateway_failed = False
     live_ai = bool(integrations.GEMINI_KEY) and not simulation and not os.getenv("VERCEL")
     verified = incident.get("verification") == "verified"
+    location_verified = incident.get("location_verified") is True
+    workflow_failure: str | None = None
+    provenance = list(incident.get("evidence_provenance", []))
+    if not provenance:
+        fallback_ref = f"report:{(incident.get('report_fingerprint') or incident['id'])[:16]}"
+        provenance = [{"id": fallback_ref, "source": "incident_report_fixture", "trust": "unverified_claim", "fields": ["report"]}]
+    registered_ids = {str(item.get("id")) for item in provenance if item.get("id")}
+    for kind, field in (("verification", "verification"), ("route-state", "route_data_status"), ("resolution", "resolution_status")):
+        source_id = f"system:{kind}:{incident['id']}"
+        if source_id not in registered_ids:
+            provenance.append({"id": source_id, "source": "roadguard_application_state", "trust": "system_record", "fields": [field]})
+    allowed_refs = {str(item.get("id")) for item in provenance if item.get("id")}
+    if verified:
+        allowed_refs.add(f"police-verification:{incident['id']}")
     for index, (name, instruction) in enumerate(SPECIALISTS[:MAX_HANDOFFS]):
+        if workflow_failure:
+            output = {"status": "blocked", "reason": f"Stopped after {workflow_failure}; no downstream agent request was made"}
+            findings[name] = output
+            trace.append(_step(name, "specialist handoff", f"Handoff {index + 1}/6 · {name}", output,
+                               f"Blocked because an earlier required step failed: {workflow_failure}. Further model requests were not attempted.", "blocked"))
+            if index == 2:
+                trace.append(_step("Alternative Route Planner", "route fail-closed gate", "A required agent step failed", {"status": "blocked", "routes": []},
+                                   f"Routes request blocked after {workflow_failure}.", "blocked"))
+            if index == 4:
+                review = {"pass": 1, "max_passes": MAX_REVIEW_PASSES, "ready_for_human_review": False,
+                          "blocked_reason": workflow_failure, "publication_attempt": False}
+                trace.append(_step("Human Safety Review Loop", "review loop · pass 1/1", "Stop review after failed specialist", review,
+                                   f"Human review blocked because {workflow_failure}.", "blocked"))
+                store.save(incident)
+                trace.append(_step(name, "tool call · persist incident", json.dumps({"record_id": incident["id"]}),
+                                   {"tool": "sqlite.persist_incident", "record_id": incident["id"], "result": "updated"},
+                                   "Only the blocked trace was persisted; no alert was dispatched.", "done"))
+            continue
         handoff = Handoff(incident_id=incident["id"], goal="coordinate a safe response using evidence only",
-                          evidence=[incident.get("description", ""), "authorized police verification" if verified else "verification absent"],
+                          evidence=sorted(allowed_refs), evidence_provenance=provenance,
                           prior_findings=findings, status="ready" if verified else "needs_review")
         context = {"handoff": handoff.model_dump(),
                    "incident": {k: incident.get(k) for k in ["id", "title", "location", "description", "lat", "lng", "source"]},
@@ -113,40 +145,77 @@ async def run_workflow(incident: dict[str, Any], *, simulation: bool = False) ->
                 output = {"status": "unavailable", "reason": "Gemini/ADK credentials are not configured for this request"}
                 observation = "No model call was made. Live reports are never sent to the hosted Free AI route."
                 state = "blocked"
+            citations = output.get("evidence", []) if isinstance(output, dict) else []
+            unavailable_status = isinstance(output, dict) and output.get("status") in ("unavailable", "error")
+            if (not isinstance(citations, list) or any(not isinstance(ref, str) or ref not in allowed_refs for ref in citations)
+                    or (not citations and not unavailable_status)):
+                invalid_refs = citations if isinstance(citations, list) else ["evidence must be a list of source IDs"]
+                if not citations and not unavailable_status:
+                    invalid_refs = ["at least one registered source ID is required"]
+                output = {"status": "blocked", "reason": "Evidence provenance check failed", "unrecognized_source_ids": invalid_refs}
+                workflow_failure = f"{name} cited evidence outside the incident provenance register"
+                observation = "Decision blocked: cited evidence must use registered source IDs. No downstream model, route, or approval action may rely on this output."
+                state = "blocked"
             findings[name] = output
             trace.append(_step(name, "specialist handoff", handoff_input, output,
                                observation + f" Bounded invocation: {min(time.monotonic()-start, 24):.1f}s.", state))
-            if index == 4:
-                alert = findings.get("Alert Coordinator", {})
-                alert_text = json.dumps(alert, ensure_ascii=False).lower()
-                unsupported_route_claim = any(term in alert_text for term in ("route option", "alternate route", "detour", "faster route")) and not routes
-                attempted_publication = alert.get("published") is True
-                review = {"pass": 1, "max_passes": MAX_REVIEW_PASSES,
-                          "ready_for_human_review": verified and not unsupported_route_claim and not attempted_publication,
-                          "blocked_until_traffic_police_verification": not verified,
-                          "unsupported_route_claim": unsupported_route_claim, "publication_attempt": attempted_publication}
-                trace.append(_step("Human Safety Review Loop", "review loop · pass 1/1", "Check the Alert Coordinator draft against verification and actual route evidence", review,
-                                   "Draft held for human approval; publishing is disabled. Unsupported route claims or any publication attempt fail this review.",
-                                   "done" if review["ready_for_human_review"] else "blocked"))
         except Exception as exc:
             if live_gateway:
                 gateway_failed = True
-            output = {"status": "error", "reason": f"{type(exc).__name__}; retry after checking service configuration"}
+            timed_out = isinstance(exc, (TimeoutError, asyncio.TimeoutError))
+            failure = f"{name} timed out" if timed_out else f"{name} failed ({type(exc).__name__})"
+            workflow_failure = failure
+            output = {"status": "error", "reason": "Specialist timed out; downstream actions stopped" if timed_out else "Specialist failed; downstream actions stopped"}
             findings[name] = output
             trace.append(_step(name, "specialist handoff", handoff_input, output,
-                               "Agent failed safely; no downstream action is authorized. Retry is bounded to one call per specialist.", "blocked"))
+                               f"Decision blocked because {failure}. No retry or downstream agent/tool action was attempted.", "blocked"))
         if index == 2:
-            if not verified:
+            if workflow_failure:
+                trace.append(_step("Alternative Route Planner", "route fail-closed gate", "A required agent step failed", {"status": "blocked", "routes": []},
+                                   f"Routes request blocked after {workflow_failure}.", "blocked"))
+            elif not verified:
                 trace.append(_step("Alternative Route Planner", "route authorization gate", "Waiting for authorized traffic-police verification", {"status": "blocked", "routes": []},
                                    "No route recommendation produced before an authorized officer verifies the incident.", "blocked"))
+            elif not location_verified:
+                trace.append(_step("Alternative Route Planner", "route location-confirmation gate", "Police verification did not explicitly confirm the reported map pin", {"status": "blocked", "routes": []},
+                                   "Routes request blocked: reported coordinates are user-supplied and not confirmed by traffic police.", "blocked"))
             elif incident.get("destination_lat") is not None and incident.get("destination_lng") is not None:
-                result = await integrations.compute_routes((incident["lat"], incident["lng"]), (incident["destination_lat"], incident["destination_lng"]))
-                routes = result.get("routes", [])
-                trace.append(_step("Alternative Route Planner", "tool call · google_routes.computeRoutes", json.dumps({"origin": [incident["lat"], incident["lng"]], "destination": [incident["destination_lat"], incident["destination_lng"]]}), result,
-                                   "Live Google Routes response received." if result["status"] == "live" else f"No route generated: {result.get('reason', 'API returned no routes')}.", "done" if result["status"] in ("live", "no_routes") else "blocked"))
+                try:
+                    result = await integrations.compute_routes((incident["lat"], incident["lng"]), (incident["destination_lat"], incident["destination_lng"]))
+                    routes = result.get("routes", []) if result.get("status") == "live" else []
+                    if routes:
+                        route_ref = f"google-routes:{incident['id']}"
+                        provenance.append({"id": route_ref, "source": "google_routes_api", "trust": "live_response", "fields": ["route_options"]})
+                        allowed_refs.add(route_ref)
+                    trace.append(_step("Alternative Route Planner", "tool call · google_routes.computeRoutes", json.dumps({"origin": [incident["lat"], incident["lng"]], "destination": [incident["destination_lat"], incident["destination_lng"]]}), {**result, "routes": routes},
+                                       "Live Google Routes response received." if routes else f"No route recommendation accepted: {result.get('reason', 'response was unavailable, stale, or contained no current routes')}.", "done" if routes else "blocked"))
+                except Exception as exc:
+                    routes = []
+                    trace.append(_step("Alternative Route Planner", "tool call · google_routes.computeRoutes", "Explicit destination supplied after police verification", {"status": "error", "routes": []},
+                                       f"Routes request failed ({type(exc).__name__}); no route was displayed or inferred.", "blocked"))
             else:
                 trace.append(_step("Alternative Route Planner", "route request gate", "Waiting for an explicitly requested destination", {"status": "not_requested", "routes": []},
                                    "No destination was supplied, so Routes API was not called and no path was fabricated.", "blocked"))
+        if index == 4:
+            alert = findings.get("Alert Coordinator", {})
+            alert_text = json.dumps(alert, ensure_ascii=False).lower()
+            unsupported_route_claim = any(term in alert_text for term in ("route option", "alternate route", "detour", "faster route")) and not routes
+            attempted_publication = alert.get("published") is True
+            handoffs_so_far = [step for step in trace if step["kind"] == "specialist handoff"]
+            all_required_steps_succeeded = workflow_failure is None and len(handoffs_so_far) == 5 and all(
+                step["state"] in ("done", "simulated") for step in handoffs_so_far
+            )
+            review_ready = verified and all_required_steps_succeeded and not unsupported_route_claim and not attempted_publication
+            blocked_reason = (workflow_failure or ("Traffic-police verification required" if not verified else
+                              "Alert draft cites a route without live route data" if unsupported_route_claim else
+                              "Alert agent attempted publication" if attempted_publication else "A required agent step was blocked"))
+            review = {"pass": 1, "max_passes": MAX_REVIEW_PASSES, "ready_for_human_review": review_ready,
+                      "blocked_reason": None if review_ready else blocked_reason,
+                      "blocked_until_traffic_police_verification": not verified,
+                      "unsupported_route_claim": unsupported_route_claim, "publication_attempt": attempted_publication}
+            trace.append(_step("Human Safety Review Loop", "review loop · pass 1/1", "Check evidence provenance, verification, route data and publication state", review,
+                               "Draft held for human approval only after review passes; publishing remains disabled." + (f" Blocked because {blocked_reason}." if not review_ready else ""),
+                               "done" if review_ready else "blocked"))
         if index == 4:
             output = {"tool": "sqlite.persist_incident", "record_id": incident["id"], "result": "updated"}
             store.save(incident)
@@ -156,6 +225,7 @@ async def run_workflow(incident: dict[str, Any], *, simulation: bool = False) ->
                                "Incident record persisted to local SQLite." + (" Firestore mirror written." if fs == "written" else " Firestore is not configured."), "done"))
     incident["trace"] = trace
     incident["routes"] = routes
+    incident["evidence_provenance"] = provenance
     incident["status"] = "awaiting_review" if simulation else ("needs_verification" if not verified else "awaiting_review")
     incident["alert_state"] = "pending" if simulation else "draft"
     live_agent_success = any(x["kind"] == "specialist handoff" and x["state"] == "done" for x in trace)
@@ -165,12 +235,16 @@ async def run_workflow(incident: dict[str, Any], *, simulation: bool = False) ->
 
 
 def _demo_output(index: int, incident: dict[str, Any], verified: bool) -> dict[str, Any]:
+    report_ref = f"report:{(incident.get('report_fingerprint') or incident['id'])[:16]}"
+    verification_ref = f"system:verification:{incident['id']}"
+    route_ref = f"system:route-state:{incident['id']}"
+    resolution_ref = f"system:resolution:{incident['id']}"
     messages = [
-        {"summary": "Synthetic two-vehicle collision report near Hussain Sagar; no injuries or blocked lanes asserted.", "confidence": 0.94, "evidence": ["synthetic seed data"], "needs_review": True},
-        {"summary": "No traffic-police verification token or authority evidence in this demo.", "confidence": 0, "evidence": [], "needs_review": True},
-        {"summary": "Traffic impact is unknown; no verified closure or live traffic feed is available.", "confidence": 0, "evidence": [], "needs_review": True},
-        {"summary": "No route recommendation: this synthetic incident is unverified, so Google Routes did not run.", "routes": [], "needs_review": True},
-        {"summary": "Draft only: Incident reported near Hussain Sagar. Please follow on-site traffic-police directions.", "published": False, "channels": ["simulated"], "needs_review": True},
-        {"summary": "Incident remains open; no authorized resolution evidence supplied.", "resolved": False, "needs_review": True},
+        {"summary": "Synthetic two-vehicle collision report near Hussain Sagar; no injuries or blocked lanes asserted.", "confidence": 0.94, "evidence": [report_ref], "needs_review": True},
+        {"summary": "No traffic-police verification token or authority evidence in this demo.", "confidence": 0, "evidence": [verification_ref], "needs_review": True},
+        {"summary": "Traffic impact is unknown; no verified closure or live traffic feed is available.", "confidence": 0, "evidence": [route_ref], "needs_review": True},
+        {"summary": "No route recommendation: this synthetic incident is unverified, so Google Routes did not run.", "routes": [], "evidence": [route_ref], "needs_review": True},
+        {"summary": "Draft only: Incident reported near Hussain Sagar. Please follow on-site traffic-police directions.", "published": False, "channels": ["simulated"], "evidence": [report_ref], "needs_review": True},
+        {"summary": "Incident remains open; no authorized resolution evidence supplied.", "resolved": False, "evidence": [resolution_ref], "needs_review": True},
     ]
     return messages[index]

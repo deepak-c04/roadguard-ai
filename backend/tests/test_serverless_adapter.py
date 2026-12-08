@@ -166,7 +166,9 @@ class ServerlessAdapterTests(unittest.TestCase):
         self.assertTrue(all("never sent to the hosted Free AI route" in step["observation"] for step in result["trace"] if step["kind"] == "specialist handoff"))
 
     def test_synthetic_hosted_flow_uses_gateway_adapter_without_importing_adk_or_routes(self):
-        gateway = AsyncMock(return_value={"summary": "synthetic test result", "needs_review": True})
+        async def gateway_response(_name, _instruction, context):
+            return {"summary": "synthetic test result", "evidence": context["handoff"]["evidence"][:1], "needs_review": True}
+        gateway = AsyncMock(side_effect=gateway_response)
         route = AsyncMock()
         adk = AsyncMock(side_effect=AssertionError("Vercel must not invoke local Google ADK"))
         incident = {

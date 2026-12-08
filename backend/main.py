@@ -1,6 +1,9 @@
 import logging
 import os
 import time
+import hashlib
+import json
+import re
 from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
@@ -9,13 +12,13 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-from fastapi import FastAPI, Header, HTTPException, Query, Request
-from fastapi.responses import FileResponse, Response
+from fastapi import Body, FastAPI, Header, HTTPException, Query, Request
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from . import agents, integrations, store
-from .models import Incident, PublicReport
+from .models import Incident, OfficerVerification, PublicReport
 
 logging.basicConfig(level=logging.INFO)
 app = FastAPI(title="RoadGuard AI", version="0.1.0", description="Human-approved incident coordination API")
@@ -114,11 +117,54 @@ async def static_map(request: Request, lat: float = Query(ge=-90, le=90), lng: f
 
 
 async def _create_report(payload: PublicReport, *, simulation: bool = False) -> dict[str, Any]:
-    incident = Incident(id="RG-" + uuid4().hex[:7].upper(), title=payload.title.strip(), location=payload.location.strip(),
+    normalized = {
+        "title": re.sub(r"\s+", " ", payload.title).strip().casefold(),
+        "location": re.sub(r"\s+", " ", payload.location).strip().casefold(),
+        "description": re.sub(r"\s+", " ", payload.description).strip().casefold(),
+        "lat": round(payload.lat, 6), "lng": round(payload.lng, 6),
+        "destination_lat": payload.destination_lat, "destination_lng": payload.destination_lng,
+    }
+    fingerprint = hashlib.sha256(json.dumps(normalized, sort_keys=True).encode()).hexdigest()
+    if not simulation:
+        now = datetime.now(timezone.utc)
+        duplicate = None
+        for item in store.all_incidents():
+            if item.get("source") != "public_report" or item.get("report_fingerprint") != fingerprint or item.get("status") == "resolved":
+                continue
+            try:
+                created = datetime.fromisoformat(item.get("created_at", ""))
+                created = created.replace(tzinfo=timezone.utc) if created.tzinfo is None else created
+                if 0 <= (now - created).total_seconds() <= 900:
+                    duplicate = item
+                    break
+            except (TypeError, ValueError):
+                continue
+        if duplicate:
+            duplicate["duplicate_report_count"] = int(duplicate.get("duplicate_report_count", 0)) + 1
+            duplicate.setdefault("trace", []).append({
+                "id": uuid4().hex[:8], "agent": "Duplicate Report Guard", "kind": "duplicate intake gate",
+                "input": f"Fingerprint {fingerprint[:16]} matches {duplicate['id']}",
+                "output": json.dumps({"status": "blocked", "independent_evidence_added": False}),
+                "observation": "Exact normalized report duplicate; not counted as independent corroboration and no agent, route, or alert work was repeated.",
+                "state": "blocked", "at": datetime.now(timezone.utc).isoformat(),
+            })
+            store.save(duplicate)
+            duplicate["duplicate_submission"] = True
+            return duplicate
+    evidence_ref = f"report:{fingerprint[:16]}"
+    incident_id = "RG-" + uuid4().hex[:7].upper()
+    evidence_provenance = [{"id": evidence_ref, "source": "public_report", "trust": "unverified_claim",
+                            "fields": ["title", "location", "description", "reported_coordinates"]}]
+    evidence_provenance.extend({"id": f"system:{kind}:{incident_id}", "source": "roadguard_application_state",
+                               "trust": "system_record", "fields": [field]}
+                              for kind, field in (("verification", "verification"), ("route-state", "route_data_status"), ("resolution", "resolution_status")))
+    incident = Incident(id=incident_id, title=payload.title.strip(), location=payload.location.strip(),
                         description=payload.description.strip(), severity="High" if simulation else "Unverified",
                         status="reported", created_at=datetime.now(timezone.utc).isoformat(), lat=payload.lat, lng=payload.lng,
                         verification="unverified", source="synthetic_demo" if simulation else "public_report",
-                        destination_lat=payload.destination_lat, destination_lng=payload.destination_lng).model_dump()
+                        destination_lat=payload.destination_lat, destination_lng=payload.destination_lng,
+                        report_fingerprint=fingerprint,
+                        evidence_provenance=evidence_provenance).model_dump()
     store.save(incident)
     incident = await agents.run_workflow(incident, simulation=simulation)
     store.save(incident)
@@ -134,6 +180,9 @@ async def submit_report(payload: PublicReport, request: Request) -> dict[str, An
         raise HTTPException(status_code=403, detail="Hosted report intake is disabled. Use only the built-in synthetic demo; do not submit real incidents.")
     _consume_quota(request, "reports", limit=20, window_seconds=86400, burst_limit=3)
     incident = await _create_report(payload)
+    duplicate = incident.pop("duplicate_submission", False)
+    if duplicate:
+        return JSONResponse(status_code=200, content={"incident": incident, "duplicate": True})
     return {"incident": incident}
 
 
@@ -146,18 +195,25 @@ async def run_demo(request: Request) -> dict[str, Any]:
 
 
 @app.post("/api/incidents/{incident_id}/verify")
-async def verify_incident(incident_id: str, request: Request, authorization: str | None = Header(default=None)) -> dict[str, Any]:
+async def verify_incident(incident_id: str, request: Request, payload: OfficerVerification = Body(default=OfficerVerification()), authorization: str | None = Header(default=None)) -> dict[str, Any]:
     _consume_quota(request, "verification", limit=10, window_seconds=86400, burst_limit=3)
     claims = _authority(authorization, ("traffic_police",))
     incident = _get_incident(incident_id)
     incident["verification"] = "verified"
     incident["verified_by"] = str(claims.get("uid", "authorized_operator"))
     incident["verified_at"] = datetime.now(timezone.utc).isoformat()
+    incident["location_verified"] = bool(payload.confirm_reported_pin)
+    incident.setdefault("evidence_provenance", []).append({
+        "id": f"police-verification:{incident['id']}", "source": "authorized_traffic_police",
+        "trust": "authorized_attestation", "uid": str(claims.get("uid", "authorized_operator")),
+        "verified_at": incident["verified_at"], "fields": ["incident_identity"] + (["reported_coordinates"] if payload.confirm_reported_pin else []),
+    })
     if incident["status"] == "needs_verification": incident["status"] = "awaiting_review"
     incident = await agents.run_workflow(incident)
     incident["verification"] = "verified"
     incident["verified_by"] = str(claims.get("uid", "authorized_operator"))
     incident["verified_at"] = datetime.now(timezone.utc).isoformat()
+    incident["location_verified"] = bool(payload.confirm_reported_pin)
     store.save(incident)
     return {"incident": incident, "verified": True}
 
@@ -165,10 +221,22 @@ async def verify_incident(incident_id: str, request: Request, authorization: str
 @app.post("/api/incidents/{incident_id}/approve-alerts")
 def approve_alerts(incident_id: str, payload: dict[str, Any], authorization: str | None = Header(default=None)) -> dict[str, Any]:
     incident = _get_incident(incident_id)
+    claims = None
+    if incident.get("source") != "synthetic_demo":
+        claims = _authority(authorization, ("traffic_police", "alert_approver"))
     if payload.get("approved") is not True:
         raise HTTPException(status_code=400, detail="Set approved=true to record the review decision")
+    if incident.get("source") != "synthetic_demo":
+        if incident.get("verification") != "verified":
+            raise HTTPException(status_code=409, detail="Alert approval blocked: authorized traffic-police verification is required")
+        review_step = next((step for step in reversed(incident.get("trace", [])) if step.get("kind", "").startswith("review loop")), None)
+        try:
+            review_ready = bool(json.loads(review_step.get("output", "{}" )).get("ready_for_human_review")) if review_step else False
+        except (ValueError, TypeError, AttributeError):
+            review_ready = False
+        if not review_ready:
+            raise HTTPException(status_code=409, detail="Alert approval blocked: safety review is absent or failed; inspect the agent trace")
     if incident.get("source") != "synthetic_demo" or integrations.service_status()["firebase"]:
-        claims = _authority(authorization, ("traffic_police", "alert_approver"))
         incident["approved_by"] = str(claims.get("uid", "authorized_operator"))
     else:
         incident["approved_by"] = "local_human_demo_review"

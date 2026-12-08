@@ -9,19 +9,24 @@ The system transforms incomplete public incident reports into reviewable, eviden
 ```mermaid
 flowchart TD
   U[Public report] --> V[Validate fields and coordinates]
-  V --> S[(SQLite durable record)]
+  V --> DG{Exact normalized duplicate?}
+  DG -- yes --> DX[Reuse record; do not add corroboration or rerun]
+  DG -- no --> S[(SQLite durable record)]
   S --> O[Coordinator: max 6 specialist handoffs]
   O --> A[1 Accident Report Analyzer]
   A --> B[2 Verification Assistant]
   B --> C[3 Traffic Impact Analyzer]
   C --> G{Traffic-police verification succeeded?}
   G -- no --> N[No route call; verification required]
-  G -- yes --> X{Explicit destination supplied?}
+  G -- yes --> GP{Officer confirmed reported pin?}
+  GP -- no --> N3[No route call; pin is unverified]
+  GP -- yes --> X{Explicit destination supplied?}
   X -- yes --> R[Google Routes API tool]
   X -- no --> N2[No route call; no route inferred]
   R --> D[4 Alternative Route Planner]
   N --> D
   N2 --> D
+  N3 --> D
   D --> E[5 Alert Coordinator: draft only]
   E --> RL[One-pass human safety review loop]
   RL --> H{Authorized human approval?}
@@ -43,13 +48,13 @@ flowchart TD
 | Accident Report Analyzer | Original report fields | Extracts only supplied facts; cannot infer injuries, cause, or closure. |
 | Verification Assistant | Facts plus evidence and authority state | Unverified stays unverified; authorized verification uses Firebase Auth claims. |
 | Traffic Impact Analyzer | Verified facts and live evidence | Unknown if no verified/live traffic data; no traffic feed is fabricated. |
-| Alternative Route Planner | Actual Google Routes response | Routes API called only for an explicitly supplied destination; absent/error responses yield no route. |
+| Alternative Route Planner | Actual Google Routes response | Requires traffic-police verification, explicit reported-pin confirmation, and a supplied destination; non-live/stale/error responses yield no route. |
 | Alert Coordinator | Supported facts, verification, routes | Creates draft only. A human approval record does not send a message. |
 | Incident Resolution Agent | Authorized resolution note and evidence | Does not resolve on its own; demo resolution is marked synthetic. |
 
-Each specialist receives a structured Pydantic handoff containing the incident id, goal, evidence, prior findings and review status, plus current incident context. In live AI mode, the backend makes one Gemini-backed ADK agent invocation for each specialist, maximum 6 total, with a 24-second per-agent timeout and 6 KB context cap. Handoffs do not retry automatically. The UI shows the plan, input, output, observation, and state for each step and for the actual persistence and Routes tool operations. A single deterministic review pass rejects drafts that claim unsupported routes or try to publish; a rejected draft stays on hold for a human.
+Each specialist receives a structured Pydantic handoff containing the incident id, goal, registered evidence source IDs and trust labels, prior findings and review status, plus current incident context. The agent may cite only IDs in that provenance register; an unknown or missing citation blocks the agent and all downstream work. In live AI mode, the backend makes one Gemini-backed ADK agent invocation for each specialist, maximum 6 total, with a 24-second per-agent timeout and 6 KB context cap. Handoffs do not retry automatically; a timeout stops later model calls and tools. The UI shows the plan, input, output, observation, and state for each step and for the actual persistence and Routes tool operations. A single deterministic review pass requires successful handoffs, authorized verification, no unsupported route claims and no publication attempt. Rejected drafts stay on hold for a human.
 
-The Routes tool call is gated by both an authorized Firebase traffic-police verification and a destination explicitly supplied with the report. Either missing condition prevents the API request and leaves route output empty.
+The Routes tool call is gated by authorized Firebase traffic-police verification, that officer's explicit confirmation of the reported map pin, and a destination explicitly supplied with the report. Any missing condition prevents the API request and leaves route output empty. Responses are accepted only with `status=live`; stale/unavailable response payloads are discarded.
 
 ## Data and trust boundaries
 
@@ -59,3 +64,5 @@ The Routes tool call is gated by both an authorized Firebase traffic-police veri
 - The current app exposes no external alert dispatch endpoint or channel credentials. Even after approval, all four channels remain simulations and `published=false`.
 - The map artwork is a schematic. It is not rendered from Google Maps and is labelled accordingly. Route outputs are only live when returned by Google Routes.
 - Public submissions are untrusted; all text is length-limited and rendered as React text. Synthetic incident data only for demo and tests.
+- Public-report evidence stays an unverified user claim until an authorized officer records verification. Exact normalized duplicate reports within 15 minutes reuse the original unresolved record and are not counted as independent evidence. Conflicting reports remain separate, unresolved claims.
+- Public alert approval fails closed unless verification succeeded and the latest safety-review trace is ready. The demo-only local approval is explicitly simulated and can never publish.

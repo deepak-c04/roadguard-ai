@@ -37,6 +37,7 @@ function App() {
   const [report, setReport] = useState({ title: '', location: '', description: '', lat: '17.3850', lng: '78.4867', destination_lat: '', destination_lng: '' })
   const [toast, setToast] = useState('')
   const [authToken, setAuthToken] = useState('')
+  const [confirmReportedPin, setConfirmReportedPin] = useState(false)
   const [mapImageError, setMapImageError] = useState(false)
 
   const load = async () => {
@@ -53,6 +54,7 @@ function App() {
 
   const selected = incidents.find(item => item.id === selectedId) || incidents[0]
   useEffect(() => { setMapImageError(false) }, [selectedId])
+  useEffect(() => { setConfirmReportedPin(false) }, [selectedId])
   const ordered = useMemo(() => selected?.trace || [], [selected])
   const notify = (message: string) => { setToast(message); setTimeout(() => setToast(''), 3600) }
   const openReport = () => {
@@ -84,7 +86,7 @@ function App() {
   const verify = async () => {
     if (!selected) return
     setBusy(true); setError('')
-    try { await post(`/api/incidents/${selected.id}/verify`, {}, authToken); await load(); notify('Verification recorded by the authorized endpoint.') }
+    try { await post(`/api/incidents/${selected.id}/verify`, { confirm_reported_pin: confirmReportedPin }, authToken); await load(); notify('Verification recorded by the authorized endpoint.') }
     catch (e) { setError(e instanceof Error ? e.message : 'Verification unavailable') }
     finally { setBusy(false) }
   }
@@ -148,7 +150,7 @@ function App() {
           <div className="panel-head"><div><div className="panel-title">Agent execution trace <span className="trace-count">{ordered.length || 0}</span></div><p>Plan · tool calls · handoffs · observations</p></div><button className="icon-btn" onClick={load} aria-label="Refresh trace"><RefreshCw size={15}/></button></div>
           {selected ? <><div className="workflow-summary"><div><span className="summary-label">CURRENT INCIDENT</span><b>{selected.title}</b></div><span className={`mode-pill ${selected.mode === 'live_ai' || selected.mode === 'live_ai_synthetic_demo' ? 'live' : ''}`}>{selected.mode === 'live_ai' ? 'LIVE AI · GEMINI' : selected.mode === 'live_ai_synthetic_demo' ? 'LIVE AI · NVIDIA FREE · SYNTHETIC' : selected.mode === 'live_services_unavailable' ? 'SERVICES UNAVAILABLE' : 'DEMO SIMULATION'}</span></div>
             <div className="timeline">{ordered.length ? ordered.map((step, index) => <div className="timeline-step" key={step.id || index}><div className={`step-icon ${step.state}`}><StepIcon agent={step.agent} kind={step.kind}/></div><div className="step-main"><div className="step-top"><b>{step.agent}</b><span>{timeLabel(step.at)}</span></div><div className="step-kind">{step.kind}</div><div className="step-detail"><span className="detail-label">PLAN</span>{step.input}</div><div className="step-detail"><span className="detail-label">OBSERVATION</span>{step.observation}</div><details><summary>Tool output <ChevronDown size={12}/></summary><div className="tool-output"><span className="detail-label">INPUT</span><p>{step.input}</p><span className="detail-label">OUTPUT</span><p>{step.output}</p></div></details></div></div>) : <div className="trace-empty">No execution trace yet. Start a synthetic demo to inspect each agent handoff.</div>}</div>
-            <div className="workflow-footer"><div><span className="pulse-dot"/><span>{ordered.length ? 'Workflow reached review gate' : 'Awaiting report'}</span></div><span>BOUNDED • 6 SPECIALISTS</span>{selected.status !== 'resolved' && <button className="resolve-inline" onClick={resolve} disabled={busy}><CheckCheck size={12}/> Resolve</button>}</div><div className="authority-console"><div><Shield size={14}/><span><b>Traffic-police verification</b><small>{health?.services?.firebase ? 'Firebase Auth configured · bearer token sent only to backend' : 'Firebase Auth not configured · verification disabled'}</small></span></div><input type="password" aria-label="Firebase Auth ID token" placeholder={health?.services?.firebase ? "Paste authorized Firebase ID token" : "Configure Firebase to enable verification"} value={authToken} onChange={e => setAuthToken(e.target.value)} disabled={!health?.services?.firebase}/><button className="btn btn-verify" onClick={verify} disabled={busy || !health?.services?.firebase || !authToken}>Verify incident</button></div>
+            <div className="workflow-footer"><div><span className="pulse-dot"/><span>{ordered.length ? 'Workflow reached review gate' : 'Awaiting report'}</span></div><span>BOUNDED • 6 SPECIALISTS</span>{selected.status !== 'resolved' && <button className="resolve-inline" onClick={resolve} disabled={busy}><CheckCheck size={12}/> Resolve</button>}</div><div className="authority-console"><div><Shield size={14}/><span><b>Traffic-police verification</b><small>{health?.services?.firebase ? 'Firebase Auth configured · bearer token sent only to backend' : 'Firebase Auth not configured · verification disabled'}</small></span></div><input type="password" aria-label="Firebase Auth ID token" placeholder={health?.services?.firebase ? "Paste authorized Firebase ID token" : "Configure Firebase to enable verification"} value={authToken} onChange={e => setAuthToken(e.target.value)} disabled={!health?.services?.firebase}/><label className="pin-confirm"><input type="checkbox" aria-label="Confirm reported map pin" checked={confirmReportedPin} onChange={e => setConfirmReportedPin(e.target.checked)} disabled={!health?.services?.firebase}/> Confirm reported pin</label><button className="btn btn-verify" onClick={verify} disabled={busy || !health?.services?.firebase || !authToken || !confirmReportedPin}>Verify incident</button></div>
           </> : <div className="empty-state compact"><b>Select an incident</b><span>Execution details will appear here.</span></div>}
         </section>
       </div>

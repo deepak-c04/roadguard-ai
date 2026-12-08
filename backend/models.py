@@ -19,10 +19,15 @@ class PublicReport(BaseModel):
         return self
 
 
+class OfficerVerification(BaseModel):
+    confirm_reported_pin: bool = False
+
+
 class Handoff(BaseModel):
     incident_id: str
     goal: str
     evidence: list[str] = Field(default_factory=list)
+    evidence_provenance: list[dict[str, Any]] = Field(default_factory=list)
     prior_findings: dict[str, Any] = Field(default_factory=dict)
     confidence: float | None = None
     status: Literal["ready", "blocked", "needs_review", "complete"] = "ready"
@@ -56,3 +61,7 @@ class Incident(BaseModel):
     source: str = "public_report"
     destination_lat: float | None = None
     destination_lng: float | None = None
+    evidence_provenance: list[dict[str, Any]] = Field(default_factory=list)
+    location_verified: bool = False
+    report_fingerprint: str | None = None
+    duplicate_report_count: int = 0

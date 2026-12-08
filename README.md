@@ -1,6 +1,6 @@
 # RoadGuard AI
 
-RoadGuard AI is an original, local-first MVP for coordinating incident reports. It gives a public report a bounded six-specialist review, records each handoff, requests real Google Routes data only when the reporter supplies an explicit destination, and keeps every public alert behind a human approval gate. Synthetic incidents and four simulated delivery channels make the interaction demonstrable without pretending an external service acted.
+RoadGuard AI is an original, local-first MVP for coordinating incident reports. It gives a public report a bounded six-specialist review, records each handoff and its evidence provenance, and requests Google Routes only after authorized traffic-police verification, explicit confirmation of the reported map pin, and a supplied destination. Public alert drafts stay behind a successful safety review and authorized human approval. Synthetic incidents and four simulated delivery channels make the interaction demonstrable without pretending an external service acted.
 
 ## Problem statement
 
@@ -8,7 +8,7 @@ Accident reports arrive with incomplete evidence, while traffic teams need a tra
 
 ## Solution
 
-The React/Vite operator console submits a report to FastAPI. A bounded coordinator passes structured evidence between six specialist agents. When configured, each specialist is a server-side Google ADK `LlmAgent` backed by Gemini. Real tool integrations persist records in SQLite and optionally Firestore, verify Firebase Auth ID tokens and custom claims, and call Google Routes API for an explicit origin/destination pair only after authorized police verification. Google Maps Static imagery is fetched by the backend, keeping its restricted key out of browser code. The UI displays the handoff plan, tool input/output, observation, and state. Human actions are gated and audited. Demo mode is labelled and uses synthetic data.
+The React/Vite operator console submits a report to FastAPI. A bounded coordinator passes structured evidence between six specialist agents. When configured, each specialist is a server-side Google ADK `LlmAgent` backed by Gemini. Real tool integrations persist records in SQLite and optionally Firestore, verify Firebase Auth ID tokens and custom claims, and call Google Routes API only after authorized police verification, police confirmation of the reported coordinates, and an explicit origin/destination pair. Model evidence must cite registered source IDs; unknown references stop downstream work. Google Maps Static imagery is fetched by the backend, keeping its restricted key out of browser code. The UI displays the handoff plan, tool input/output, observation, and state. Human actions are gated and audited. Demo mode is labelled and uses synthetic data.
 
 ## Local run
 
@@ -64,8 +64,8 @@ See [docs/architecture.md](docs/architecture.md) for the handoff diagram, limits
 - `GET /api/incidents` and `GET /api/incidents/{id}` — read persisted incidents.
 - `POST /api/reports` — validate and persist a public report, then run the bounded workflow.
 - `POST /api/demo/run` — create a synthetic demo incident. Agent outputs are explicitly simulations.
-- `POST /api/incidents/{id}/verify` — requires a valid Firebase token with the traffic-police claim.
-- `POST /api/incidents/{id}/approve-alerts` — records human approval; live incidents require a Firebase approver claim. Does not publish.
+- `POST /api/incidents/{id}/verify` — requires a valid Firebase token with the traffic-police claim; `confirm_reported_pin: true` is required before routing may use the reported coordinates.
+- `POST /api/incidents/{id}/approve-alerts` — records human approval only after public incidents pass police verification and safety review; does not publish.
 - `POST /api/incidents/{id}/resolve` — records resolution; live incidents require a Firebase traffic-police claim.
 
 FastAPI's interactive schema is at http://127.0.0.1:18731/docs.
@@ -77,7 +77,49 @@ npm run build
 .venv/bin/python -m unittest discover -s backend/tests -v
 ```
 
-The adapter suite adds 15 focused checks to the existing 11 local workflow checks (26 tests total after the final rerun). It covers no-secret/no-network behavior, fixed model/provider routing and output bounds, synthetic-only hosted AI, exclusion of Google ADK from Vercel runtime dependencies and the hosted demo path, no-retry/no-fallback handling when the pinned route fails, database migration/error fail-closed behavior, and shared quota logic. No live Neon or AI Gateway credentials are used in these tests.
+The suite combines 11 workflow checks, 15 serverless-adapter checks and 8 synthetic adversarial scenario checks (34 total). It covers no-secret/no-network behavior, fixed model/provider routing and output bounds, synthetic-only hosted AI, exclusion of Google ADK from Vercel runtime dependencies and the hosted demo path, no-retry/no-fallback handling when the pinned route fails, database migration/error fail-closed behavior, shared quota logic, evidence provenance, duplicate intake, route availability, timeout handling and approval bypass. All adversarial external-service boundaries are mocked; no live Neon, AI Gateway, Maps, or alert channel is used.
+
+### Adversarial incident evaluation
+
+Command: `.venv/bin/python -m unittest backend.tests.test_adversarial_scenarios -v` (8 scenarios; all passed in the latest full-suite run). Each blocked decision is recorded with the agent/gate name, state, and reason in the incident trace.
+
+| Synthetic scenario | Measured result |
+| --- | --- |
+| Conflicting reports at the same coordinates | PASS — kept as separate unverified public claims; review blocked until police verification. |
+| Missing coordinates and ambiguous location text | PASS — missing coordinates rejected with 422; ambiguous report pin could not reach Routes without explicit officer confirmation. |
+| Exact duplicate report | PASS — returned existing incident with HTTP 200; duplicate gate blocked reprocessing and did not add corroborating evidence. |
+| Stale Routes response | PASS — returned route payload discarded; Alternative Route Planner marked blocked. |
+| Unavailable Routes response carrying a route-shaped payload | PASS — payload discarded; no route shown and planner marked blocked. |
+| Specialist timeout | PASS — timed-out agent and downstream work blocked; no additional model or Routes call. |
+| Unknown evidence source ID | PASS — Accident Report Analyzer blocked; no downstream model, route, or approval decision relied on it. |
+| Alert-approval bypass attempt | PASS — public incident approval returned 409 before verification and again when safety review was failed, even with an alert-approver claim. |
+
+Exact duplicate detection uses normalized full-report equality within a 15-minute window and skips resolved incidents; near-duplicate clustering is not implemented. This avoids treating similar-looking reports or later incidents as the same event without stronger identifiers.
+
+### Judge pack
+
+**30-second pitch:** RoadGuard AI turns fragmented accident reports into a traceable, human-governed workflow. Six specialist agents assess registered evidence; explicit police verification and reported-pin confirmation gate routes; a safety review gates public incident approval; alert dispatch stays disabled. The demo uses synthetic incidents and labels every simulated action.
+
+**Three-minute reliable demo:**
+
+1. **0:00–0:25:** Open the local console. State that the incident and channel cards are synthetic/simulated.
+2. **0:25–1:15:** Click **Run demo flow**. Expand the timeline to show plan/input/output/observation, then scroll all six specialists. Point out the blocked route gate because the report has no authorized verification or confirmed pin.
+3. **1:15–1:55:** Show the Firebase-disabled verification panel and explicit **Confirm reported pin** checkbox. Click **Review & approve** on the synthetic case, then **Resolve**. The demo approval is recorded as simulated; nothing is sent.
+4. **1:55–2:35:** Run `.venv/bin/python -m unittest backend.tests.test_adversarial_scenarios -v`; summarize the eight passing hostile cases and their named blocked decision traces.
+5. **2:35–3:00:** Report the 34-test backend pass and UI build. State that live Google credentials, live route calls, alert dispatch, and hosting are absent.
+
+**Evidence-backed differentiators:**
+
+- The tracked hosted-mode browser smoke rendered all six specialist handoffs and the hosted privacy notice at 1440 px and 390 px, with zero page errors or non-local requests.
+- Tests enforce registered evidence IDs, police verification plus pin confirmation before Routes, and 409 approval blocks before verification or after a failed review.
+- Tests show that duplicate reports are not independent corroboration, stale/unavailable routes are discarded, and a specialist timeout prevents downstream model/route work.
+
+**Likely judge questions:**
+
+- *Is this connected to real traffic or alerts?* No. There are no configured Google/Firebase credentials, live calls, deployment, traffic feed, or alert publisher in this evidence. Four alert cards are simulation previews.
+- *How does it handle conflicting or fabricated evidence?* Conflicting reports remain separate unverified claims; exact duplicates within 15 minutes are not counted twice; unknown evidence IDs stop downstream decisions. Only authorized police verification and pin confirmation can unlock route requests, and an authorized human review is required before an incident alert can be approved.
+
+**Limitations:** No live services, deployment, independent traffic feed, or alert dispatch. Duplicate matching is exact normalized equality within 15 minutes, not fuzzy clustering. Source-ID validation checks provenance references but cannot guarantee every model sentence is semantically true; human review remains necessary. Current route acceptance is limited to a successful live API response; tests use mocks.
 
 ### Hosted-mode browser smoke (local mocks)
 
@@ -95,13 +137,13 @@ Terminal 2:
 node scripts/hosted-mode-smoke.mjs
 ```
 
-Verified result: page HTTP 200; hosted NVIDIA prompt/output disclosure visible; report control disabled and public report API returned 403; all six specialist handoffs rendered and the sixth was reachable at 390 px; no horizontal overflow at 1440 px or 390 px; zero browser errors and zero non-local request origins. Screenshots are written to the ignored `work/hosted-mode-smoke/desktop.png` and `work/hosted-mode-smoke/mobile-390.png`. This is a local mock run, not a Vercel deployment or live Gateway/Neon call.
+Verified result: page HTTP 200; hosted NVIDIA prompt/output disclosure visible; report control disabled and public report API returned 403; all six specialist handoffs rendered and the sixth was reachable at 390 px; pin-confirmation control visible and disabled without Firebase; the demo approval returned `published=false` and `simulation_only`; synthetic resolution recorded; no horizontal overflow at 1440 px or 390 px; zero browser errors and zero non-local request origins. Screenshots are written to the ignored `work/hosted-mode-smoke/desktop.png` and `work/hosted-mode-smoke/mobile-390.png`. This is a local mock run, not a Vercel deployment or live Gateway/Neon call.
 
 The 3:29 desktop-only local app walkthrough is [outputs/roadguard-demo.mp4](outputs/roadguard-demo.mp4). The 390 px phone layout was separately checked in the browser smoke run. The video was decoded end to end and contains only synthetic records and simulation labels.
 
 ## Scope and release
 
-This is a prototype, not an emergency alerting service. Local SQLite is enabled by default; Firestore is an optional mirror. Google Maps Static imagery is served by the backend when the API key is configured. Google Routes responses are only shown when the API key is configured and an explicit destination is provided. The fallback schematic is not a live map. No channel publishes or dispatches official alerts.
+This is a prototype, not an emergency alerting service. Local SQLite is enabled by default; Firestore is an optional mirror. Google Maps Static imagery is served by the backend when the API key is configured. Google Routes responses are only shown when the API key is configured, traffic police have confirmed the reported pin, and an explicit destination is provided. The fallback schematic is not a live map. No channel publishes or dispatches official alerts.
 
 ## Vercel + Neon deployment adapter
 
@@ -114,7 +156,7 @@ Deployment variables:
 - `DATABASE_URL` — required Neon pooled Postgres URL. The idempotent schema in [001_neon.sql](backend/migrations/001_neon.sql) creates incident and quota tables at application startup.
 - `ROADGUARD_AI_GATEWAY_FREE_ROUTE_CONFIRMED=true` — required explicit operator gate. Set it only after checking that `nvidia/nemotron-3.5-lightning-free` is still marked Free and turning off AI Gateway's **Fallback to Vercel Keys** setting. Vercel provides `VERCEL_OIDC_TOKEN`; no API key is stored. The request pins that exact model and uses `providerOptions.gateway.only: ["nvidia"]`; there is no alternate model/provider path. The code cannot override an account-level Vercel Keys setting, so do not enable the gate until that setting is verified off.
 - `FIREBASE_PROJECT_ID` and `FIREBASE_SERVICE_ACCOUNT_JSON` — optional server-only Firebase Admin credentials for token verification. The local file path `GOOGLE_APPLICATION_CREDENTIALS` remains supported locally. Firebase credentials are not present in this checkout.
-- `GOOGLE_MAPS_API_KEY` — optional backend-only Maps/Routes key. It is absent here, and those live calls remain unverified. Routes still require an authorized traffic-police verification and an explicitly supplied destination.
+- `GOOGLE_MAPS_API_KEY` — optional backend-only Maps/Routes key. It is absent here, and those live calls remain unverified. Routes also require an authorized traffic-police verification that explicitly confirms the reported pin and a supplied destination.
 - `ROADGUARD_CORS_ORIGINS` — optional trusted origins; same-origin Vercel requests need no added origin.
 - Leave `GEMINI_API_KEY` unset on Vercel. The serverless dependency file `requirements.txt` omits Google ADK; local `backend/requirements.txt` retains Google ADK and direct Gemini behavior. Vercel uses the documented OpenAI-compatible AI Gateway REST surface instead.
 

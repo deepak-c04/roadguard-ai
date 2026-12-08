@@ -58,6 +58,19 @@ if (specialistSteps.length !== 6) throw new Error(`Expected six handoffs, saw ${
 if (!specialistSteps.every(step => step.text.includes('Local deterministic AI adapter mock'))) throw new Error('AI mock was not clearly labeled in the trace')
 const persistenceTrace = trace.find(step => step.kind.startsWith('tool call · persist'))
 if (!persistenceTrace?.text.includes('Local in-memory persistence mock')) throw new Error('Database mock was not clearly labeled')
+const pinConfirmation = page.getByLabel('Confirm reported map pin')
+if (!(await pinConfirmation.isVisible()) || !(await pinConfirmation.isDisabled())) throw new Error('Pin confirmation should be visible and disabled without Firebase authority')
+const approveResponsePromise = page.waitForResponse(response => response.url().includes('/approve-alerts') && response.request().method() === 'POST')
+await page.getByRole('button', { name: /Review & approve/ }).click()
+const approveResponse = await approveResponsePromise
+const approval = await approveResponse.json()
+if (approveResponse.status() !== 200 || approval.published !== false || approval.channels !== 'simulation_only') throw new Error('Demo approval did not remain simulation-only')
+await page.locator('.approval-row b', { hasText: 'Human approval recorded' }).waitFor({ timeout: 5000 })
+const resolveResponsePromise = page.waitForResponse(response => response.url().includes('/resolve') && response.request().method() === 'POST')
+await page.locator('.resolve-inline').click()
+const resolveResponse = await resolveResponsePromise
+const resolution = await resolveResponse.json()
+if (resolveResponse.status() !== 200 || resolution.resolved !== true) throw new Error('Synthetic resolution was not recorded')
 const desktopWidth = await page.evaluate(() => ({ viewport: innerWidth, document: document.documentElement.scrollWidth }))
 if (desktopWidth.document > desktopWidth.viewport) throw new Error(`Desktop horizontal overflow: ${JSON.stringify(desktopWidth)}`)
 await page.screenshot({ path: `${out}/desktop.png`, fullPage: true })
@@ -79,7 +92,8 @@ console.log(JSON.stringify({
   status: response.status(), title: await page.title(), hostedDisclosure: true,
   reportButtonDisabled: await reportButton.isDisabled(), reportApiStatus: reportResponse.status,
   specialists: specialistSteps.map(step => step.agent), aiAdapter: 'mocked; trace labels simulation',
-  databaseAdapter: 'in-memory mock; trace labels simulation', desktopWidth, mobileWidth,
+  databaseAdapter: 'in-memory mock; trace labels simulation', approvalPublished: approval.published,
+  resolutionRecorded: resolution.resolved, pinConfirmation: 'visible; disabled without Firebase', desktopWidth, mobileWidth,
   pageErrors, deniedExternalOrigins, screenshots: [`${out}/desktop.png`, `${out}/mobile-390.png`],
 }, null, 2))
 await browser.close()
