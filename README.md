@@ -26,16 +26,16 @@ The app runs without cloud credentials in `demo` mode. Keep the UI on `localhost
 Terminal 1:
 
 ```bash
-.venv/bin/uvicorn backend.main:app --reload --port 8000
+ROADGUARD_CORS_ORIGINS=http://127.0.0.1:15173 ROADGUARD_DB_PATH=./roadguard.db .venv/bin/uvicorn backend.main:app --reload --host 127.0.0.1 --port 18731
 ```
 
 Terminal 2:
 
 ```bash
-npm run dev
+VITE_API_BASE=http://127.0.0.1:18731 npm run dev -- --host 127.0.0.1 --port 15173
 ```
 
-Open http://localhost:5173. Select **Run demo flow** to create the synthetic Hyderabad incident. Inspect all six agent handoffs and the tool traces, approve the simulated alert, and resolve the demo incident. Nothing is broadcast.
+Open http://127.0.0.1:15173. Select **Run demo flow** to create the synthetic Hyderabad incident. Inspect all six agent handoffs and the tool traces, approve the simulated alert, and resolve the demo incident. Nothing is broadcast.
 
 ## Credentials and service setup
 
@@ -68,7 +68,7 @@ See [docs/architecture.md](docs/architecture.md) for the handoff diagram, limits
 - `POST /api/incidents/{id}/approve-alerts` — records human approval; live incidents require a Firebase approver claim. Does not publish.
 - `POST /api/incidents/{id}/resolve` — records resolution; live incidents require a Firebase traffic-police claim.
 
-FastAPI's interactive schema is at http://localhost:8000/docs.
+FastAPI's interactive schema is at http://127.0.0.1:18731/docs.
 
 ## Checks and demo video
 
@@ -77,7 +77,7 @@ npm run build
 .venv/bin/python -m unittest discover -s backend/tests -v
 ```
 
-The 3–5 minute local app walkthrough is delivered as [outputs/roadguard-demo.mp4](outputs/roadguard-demo.mp4) after browser recording and playback validation. Demo media includes only synthetic records and simulation labels.
+The 3:29 desktop-only local app walkthrough is [outputs/roadguard-demo.mp4](outputs/roadguard-demo.mp4). The 390 px phone layout was separately checked in the browser smoke run. The video was decoded end to end and contains only synthetic records and simulation labels.
 
 ## Scope and release
 
