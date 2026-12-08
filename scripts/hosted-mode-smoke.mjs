@@ -38,7 +38,7 @@ if (!(await featureCards.filter({ hasText: 'schematic; it is not Google imagery 
 await featureCards.filter({ has: page.getByText('Accident report intake', { exact: true }) }).getByRole('button').click()
 await page.getByText('Hosted intake is disabled. Use the built-in synthetic demo only.').waitFor({ state: 'visible' })
 const featureTargets = [
-  ['Six-agent analysis', '#police-dashboard'], ['Police verify / reject', '#police-review'],
+  ['Six-agent analysis', '#police-dashboard'], ['Police verify / reject', '#police-dashboard'],
   ['Traffic map', '#incident-map'], ['Alternative routes', '#incident-map'],
   ['Alert channels', '#alert-approvals'], ['Incident resolution', '#police-dashboard'],
 ]

@@ -17,6 +17,8 @@ from backend.main import app
 
 class AdversarialScenarioTests(unittest.TestCase):
     def setUp(self):
+        self.local_provider_env = patch.dict(os.environ, {"ROADGUARD_LOCAL_OLLAMA_ENABLED": "false"})
+        self.local_provider_env.start()
         self.tempdir = tempfile.TemporaryDirectory()
         store.DB_PATH = str(Path(self.tempdir.name) / "adversarial.sqlite")
         store.initialize()
@@ -30,6 +32,7 @@ class AdversarialScenarioTests(unittest.TestCase):
     def tearDown(self):
         self.client.close()
         self.tempdir.cleanup()
+        self.local_provider_env.stop()
 
     @staticmethod
     def report(**overrides):

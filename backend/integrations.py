@@ -3,6 +3,7 @@ import json
 import os
 from typing import Any
 import httpx
+from .revisions import report_revision
 
 GEMINI_KEY = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
 MAPS_KEY = os.getenv("GOOGLE_MAPS_API_KEY")
@@ -12,6 +13,12 @@ VERCEL_GATEWAY_MODEL = "nvidia/nemotron-3.5-lightning-free"
 VERCEL_GATEWAY_URL = "https://ai-gateway.vercel.sh/v1/chat/completions"
 MAX_GATEWAY_PROMPT_CHARS = 5000
 MAX_GATEWAY_OUTPUT_TOKENS = 512
+LOCAL_OLLAMA_MODEL = "qwen3.5:9b"
+LOCAL_OLLAMA_URL = "http://127.0.0.1:11434/api/chat"
+LOCAL_OLLAMA_ANALYZER_INSTRUCTION = "Extract only facts explicitly present in a public accident report. Do not infer casualties, causes, or road closures."
+MAX_OLLAMA_PROMPT_CHARS = 5000
+MAX_OLLAMA_OUTPUT_CHARS = 4000
+MAX_OLLAMA_OUTPUT_TOKENS = 256
 SYNTHETIC_DEMO_REPORT = {
     "title": "Two-vehicle collision",
     "location": "Tank Bund Road, near Hussain Sagar",
@@ -23,6 +30,16 @@ SYNTHETIC_DEMO_REPORT = {
 _firebase_app: Any = None
 _firestore: Any = None
 _firebase_error: str | None = None
+
+
+def local_ollama_enabled() -> bool:
+    """Opt-in local-only provider. Hosted deployments cannot enable this path."""
+    return bool(not os.getenv("VERCEL") and os.getenv("ROADGUARD_LOCAL_OLLAMA_ENABLED", "").lower() == "true")
+
+
+def is_builtin_synthetic_demo(incident: dict[str, Any] | None) -> bool:
+    return bool(incident and incident.get("source") == "synthetic_demo"
+                and all(incident.get(key) == value for key, value in SYNTHETIC_DEMO_REPORT.items()))
 
 
 def init_firebase() -> None:
@@ -54,12 +71,14 @@ def service_status(*, oidc_token: str | None = None) -> dict[str, Any]:
     return {
         "gemini": bool(GEMINI_KEY),
         "vercel_ai_gateway": gateway,
+        "local_ollama": local_ollama_enabled(),
         "maps": bool(MAPS_KEY),
         "firebase": _firestore is not None,
         "firebase_auth_login": bool(FIREBASE_WEB_API_KEY and _firebase_app is not None),
         "status": {
             "gemini": "configured" if GEMINI_KEY else "not_configured",
             "vercel_ai_gateway": "ready_synthetic_demo_only" if gateway else "not_configured_or_not_confirmed",
+            "local_ollama": "enabled_local_only_call_unverified" if local_ollama_enabled() else "not_enabled",
             "maps": "configured" if MAPS_KEY else "not_configured",
             "firebase": "configured" if _firestore is not None else "not_configured",
             "firebase_auth_login": "configured" if FIREBASE_WEB_API_KEY and _firebase_app is not None else "not_configured",
@@ -107,6 +126,94 @@ def ai_gateway_ready(*, oidc_token: str | None = None) -> bool:
         and (oidc_token or os.getenv("VERCEL_OIDC_TOKEN"))
         and os.getenv("ROADGUARD_AI_GATEWAY_FREE_ROUTE_CONFIRMED", "").lower() == "true"
     )
+
+
+async def generate_local_ollama(*, instruction: str, context: dict[str, Any]) -> dict[str, Any]:
+    """Run one bounded, local-only inference for the exact built-in synthetic report."""
+    if not local_ollama_enabled():
+        raise RuntimeError("Local Ollama is not enabled for this non-hosted process")
+    incident = context.get("incident") or {}
+    if not is_builtin_synthetic_demo(incident):
+        raise RuntimeError("Local Ollama accepts only the exact built-in synthetic incident fixture")
+    if instruction != LOCAL_OLLAMA_ANALYZER_INSTRUCTION:
+        raise RuntimeError("Local Ollama is limited to the fixed Accident Report Analyzer instruction")
+
+    handoff = context.get("handoff") or {}
+    expected_fingerprint = report_revision(SYNTHETIC_DEMO_REPORT)
+    report_ref = f"report:{expected_fingerprint[:16]}"
+    if incident.get("report_fingerprint") != expected_fingerprint or report_ref not in handoff.get("evidence", []):
+        raise RuntimeError("Local Ollama requires the registered source ID for the exact synthetic fixture")
+    evidence = [report_ref]
+    safe_context = {
+        "incident": {**SYNTHETIC_DEMO_REPORT, "source": "synthetic_demo"},
+        "goal": "Coordinate a safe response using only the bundled synthetic incident report.",
+        "evidence_ids": evidence,
+        "traffic_police_verified": False,
+        "routes": [],
+        "external_alert_dispatch": False,
+    }
+    prompt = json.dumps({
+        "instruction": instruction[:500],
+        "context": safe_context,
+        "requirements": [
+            "Return only a JSON object with summary, confidence, evidence, and needs_review.",
+            "Cite one or more exact evidence_ids; never invent an ID or add facts absent from the report.",
+            "Set needs_review to true. Do not claim police verification, routes, live traffic, or alert publication.",
+        ],
+    }, ensure_ascii=False)
+    if len(prompt) > MAX_OLLAMA_PROMPT_CHARS:
+        raise ValueError("Local Ollama prompt exceeds the configured size limit")
+    schema = {
+        "type": "object",
+        "properties": {
+            "summary": {"type": "string", "maxLength": 700},
+            "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+            "evidence": {"type": "array", "items": {"type": "string", "enum": evidence}, "minItems": 1, "maxItems": 4},
+            "needs_review": {"type": "boolean", "const": True},
+        },
+        "required": ["summary", "confidence", "evidence", "needs_review"],
+        "additionalProperties": False,
+    }
+    body = {
+        "model": LOCAL_OLLAMA_MODEL,
+        "messages": [
+            {"role": "system", "content": "You are the Accident Report Analyzer in a safety-critical demo. Follow the JSON schema and safety requirements exactly."},
+            {"role": "user", "content": prompt},
+        ],
+        "format": schema,
+        "stream": False,
+        "think": False,
+        "options": {"temperature": 0, "num_ctx": 4096, "num_predict": MAX_OLLAMA_OUTPUT_TOKENS},
+    }
+    # Fixed loopback URL, disabled environment proxies, no redirects, no retry, no remote fallback.
+    async with httpx.AsyncClient(timeout=httpx.Timeout(90.0, connect=2.0), trust_env=False, follow_redirects=False) as client:
+        response = await client.post(LOCAL_OLLAMA_URL, json=body, headers={"Content-Type": "application/json"})
+    if response.status_code >= 400:
+        raise RuntimeError(f"Local Ollama returned HTTP {response.status_code}")
+    try:
+        payload = response.json()
+        content = payload["message"]["content"]
+        used_model = payload["model"]
+        completed = payload["done"]
+    except (KeyError, TypeError, ValueError) as exc:
+        raise RuntimeError("Local Ollama returned an invalid response") from exc
+    if used_model != LOCAL_OLLAMA_MODEL or completed is not True:
+        raise RuntimeError("Local Ollama did not complete the pinned local model request")
+    if not isinstance(content, str) or not content.strip() or len(content) > MAX_OLLAMA_OUTPUT_CHARS:
+        raise RuntimeError("Local Ollama returned empty or over-limit output")
+    try:
+        data = json.loads(content)
+    except (json.JSONDecodeError, TypeError) as exc:
+        raise RuntimeError("Local Ollama returned invalid structured JSON") from exc
+    if (not isinstance(data, dict) or set(data) != {"summary", "confidence", "evidence", "needs_review"}
+            or not isinstance(data.get("summary"), str) or len(data["summary"]) > 700
+            or isinstance(data.get("confidence"), bool) or not isinstance(data.get("confidence"), (int, float))
+            or not 0 <= data["confidence"] <= 1 or data.get("needs_review") is not True
+            or not isinstance(data.get("evidence"), list) or not 1 <= len(data["evidence"]) <= 4
+            or any(not isinstance(ref, str) or ref not in evidence for ref in data["evidence"])):
+        raise RuntimeError("Local Ollama response failed structured safety validation")
+    return {"content": content, "model": used_model, "done": completed,
+            "total_duration_ns": payload.get("total_duration")}
 
 
 async def generate_gateway_text(*, instruction: str, context: dict[str, Any], oidc_token: str | None = None) -> str:

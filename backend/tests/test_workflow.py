@@ -8,12 +8,14 @@ from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
 
-from backend import integrations, store
+from backend import agents, integrations, store
 from backend.main import app
 
 
 class RoadGuardWorkflowTests(unittest.TestCase):
     def setUp(self):
+        self.local_provider_env = patch.dict(os.environ, {"ROADGUARD_LOCAL_OLLAMA_ENABLED": "false"})
+        self.local_provider_env.start()
         self.tempdir = tempfile.TemporaryDirectory()
         self.db_path = Path(self.tempdir.name) / "test.sqlite"
         store.DB_PATH = str(self.db_path)
@@ -27,6 +29,7 @@ class RoadGuardWorkflowTests(unittest.TestCase):
     def tearDown(self):
         self.client.close()
         self.tempdir.cleanup()
+        self.local_provider_env.stop()
 
     def test_demo_workflow_has_six_specialists_and_a_persistence_tool_trace(self):
         response = self.client.post("/api/demo/run")
@@ -42,6 +45,68 @@ class RoadGuardWorkflowTests(unittest.TestCase):
         review = next(x for x in incident["trace"] if x["kind"].startswith("review loop"))
         self.assertFalse(json.loads(review["output"])["ready_for_human_review"])
         self.assertEqual(store.get(incident["id"])["id"], incident["id"])
+
+    def test_opt_in_ollama_uses_one_local_inference_then_labeled_follow_ups(self):
+        async def local_analyzer(name, instruction, context):
+            self.assertEqual(name, "Accident Report Analyzer")
+            return ({"summary": "Synthetic report notes two vehicles stopped near the curb.",
+                     "confidence": 0.8, "evidence": context["handoff"]["evidence"][:1], "needs_review": True},
+                    {"endpoint": "http://127.0.0.1:11434/api/chat", "model": "qwen3.5:9b",
+                     "done": True, "inference_count": 1, "output_chars": 120})
+
+        with patch.dict(os.environ, {"ROADGUARD_LOCAL_OLLAMA_ENABLED": "true"}, clear=True), \
+             patch("backend.agents._ollama_specialist", new=AsyncMock(side_effect=local_analyzer)) as ollama, \
+             patch("backend.agents._gateway_specialist", new=AsyncMock()) as gateway, \
+             patch("backend.agents._adk_specialist", new=AsyncMock()) as adk, \
+             patch("backend.agents.integrations.compute_routes", new=AsyncMock()) as routes:
+            response = self.client.post("/api/demo/run")
+
+        self.assertEqual(response.status_code, 201)
+        incident = response.json()["incident"]
+        self.assertEqual(incident["mode"], "local_ai_synthetic_demo")
+        steps = [step for step in incident["trace"] if step["kind"] == "specialist handoff"]
+        self.assertEqual(len(steps), 6)
+        self.assertEqual([step["state"] for step in steps], ["done", "simulated", "simulated", "simulated", "simulated", "simulated"])
+        self.assertEqual(len([step for step in incident["trace"] if step["kind"] == "tool call · ollama.chat"]), 1)
+        self.assertEqual(incident["routes"], [])
+        review = next(step for step in incident["trace"] if step["kind"].startswith("review loop"))
+        self.assertFalse(json.loads(review["output"])["ready_for_human_review"])
+        ollama.assert_awaited_once()
+        gateway.assert_not_awaited()
+        adk.assert_not_awaited()
+        routes.assert_not_awaited()
+
+    def test_local_ollama_failure_stops_without_retry_or_remote_fallback(self):
+        with patch.dict(os.environ, {"ROADGUARD_LOCAL_OLLAMA_ENABLED": "true"}, clear=True), \
+             patch("backend.agents._ollama_specialist", new=AsyncMock(side_effect=TimeoutError("local timeout"))) as ollama, \
+             patch("backend.agents._gateway_specialist", new=AsyncMock()) as gateway, \
+             patch("backend.agents._adk_specialist", new=AsyncMock()) as adk, \
+             patch("backend.agents.integrations.compute_routes", new=AsyncMock()) as routes:
+            response = self.client.post("/api/demo/run")
+
+        self.assertEqual(response.status_code, 201)
+        incident = response.json()["incident"]
+        self.assertEqual(incident["mode"], "local_ollama_failed")
+        handoffs = [step for step in incident["trace"] if step["kind"] == "specialist handoff"]
+        self.assertEqual(len(handoffs), 6)
+        self.assertTrue(all(step["state"] == "blocked" for step in handoffs))
+        self.assertEqual(len([step for step in incident["trace"] if step["kind"] == "tool call · ollama.chat"]), 1)
+        self.assertEqual(incident["routes"], [])
+        ollama.assert_awaited_once()
+        gateway.assert_not_awaited()
+        adk.assert_not_awaited()
+        routes.assert_not_awaited()
+
+    def test_public_report_never_uses_local_ollama_even_when_opted_in(self):
+        with patch.dict(os.environ, {"ROADGUARD_LOCAL_OLLAMA_ENABLED": "true"}, clear=True), \
+             patch("backend.agents._ollama_specialist", new=AsyncMock()) as ollama:
+            response = self.client.post("/api/reports", json={
+                "title": "Synthetic local report", "location": "Synthetic test junction",
+                "description": "Public form path test; not the bundled demo fixture.", "lat": 17.4, "lng": 78.4,
+            })
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json()["incident"]["mode"], "live_services_unavailable")
+        ollama.assert_not_awaited()
 
     def test_demo_approval_is_recorded_but_never_published(self):
         incident = self.client.post("/api/demo/run").json()["incident"]

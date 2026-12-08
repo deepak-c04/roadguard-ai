@@ -6,6 +6,7 @@ import { promisify } from 'node:util'
 const execFileAsync = promisify(execFile)
 const localOrigin = 'http://127.0.0.1:18736'
 const recordings = 'work/demo-recording'
+const recordLocalOllama = process.env.ROADGUARD_RECORD_LOCAL_OLLAMA === 'true'
 await mkdir(recordings, { recursive: true })
 await mkdir('outputs', { recursive: true })
 const browser = await chromium.launch({ headless: true, executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' })
@@ -32,14 +33,18 @@ const caption = text => page.locator('#demo-caption').evaluate((el, value) => { 
 const pause = ms => page.waitForTimeout(ms)
 const scrollTop = () => page.evaluate(() => window.scrollTo({ top: 0, behavior: 'smooth' }))
 
-await caption('ROADGUARD AI  ·  LOCAL WALKTHROUGH  ·  SYNTHETIC DATA  ·  NO CREDENTIALS OR EXTERNAL CALLS')
+await caption(recordLocalOllama
+  ? 'ROADGUARD AI  ·  LOCAL OLLAMA WALKTHROUGH  ·  ONE SYNTHETIC INFERENCE  ·  NO REMOTE AI'
+  : 'ROADGUARD AI  ·  LOCAL WALKTHROUGH  ·  SYNTHETIC DATA  ·  NO CREDENTIALS OR EXTERNAL CALLS')
 await pause(14000)
 
 await caption('1 / HONEST INTAKE  ·  A local synthetic report shows unavailable AI as unavailable; no generated result is invented.')
-await page.getByRole('button', { name: /Report incident/ }).click()
+await page.locator('#operator-navigation').getByRole('button', { name: 'Report Accident' }).click()
 await page.getByPlaceholder('e.g. Two-car collision').fill('Synthetic demo road incident')
 await page.getByPlaceholder('Street, landmark or junction').fill('Tank Bund Road, Hyderabad')
 await page.getByPlaceholder('Describe what you observed. Avoid assumptions.').fill('Synthetic report: vehicles stopped near the curb. No injury or lane closure has been verified.')
+await page.getByLabel('Incident latitude').fill('17.4012')
+await page.getByLabel('Incident longitude').fill('78.4012')
 const reportResponsePromise = page.waitForResponse(r => r.url().endsWith('/api/reports') && r.request().method() === 'POST')
 await page.getByRole('button', { name: /Submit report/ }).click()
 const reportResponse = await reportResponsePromise
@@ -50,7 +55,7 @@ await caption('Gemini is not configured. The trace marks live analysis unavailab
 await pause(14000)
 
 await caption('2 / REPLAY SAFETY  ·  An exact repeat reuses the same incident and is not counted as independent corroboration.')
-await page.getByRole('button', { name: /Report incident/ }).click()
+await page.locator('#operator-navigation').getByRole('button', { name: 'Report Accident' }).click()
 const duplicateResponsePromise = page.waitForResponse(r => r.url().endsWith('/api/reports') && r.request().method() === 'POST')
 await page.getByRole('button', { name: /Submit report/ }).click()
 const duplicateResponse = await duplicateResponsePromise
@@ -58,8 +63,18 @@ const duplicate = await duplicateResponse.json()
 if (duplicateResponse.status() !== 200 || duplicate.duplicate !== true || duplicate.incident.id !== report.incident.id) throw new Error('Duplicate report was not idempotently reused')
 await page.getByText(/Exact duplicate matched/).waitFor({ state: 'visible' })
 await pause(15000)
+const demoResponsePromise = page.waitForResponse(r => r.url().endsWith('/api/demo/run') && r.request().method() === 'POST', { timeout: 120000 })
 await page.getByRole('button', { name: /Run demo flow/ }).click()
-await page.getByText('Two-vehicle collision', { exact: true }).first().waitFor({ timeout: 8000 })
+const demoResponse = await demoResponsePromise
+const demo = await demoResponse.json()
+await page.getByText('Two-vehicle collision', { exact: true }).first().waitFor({ timeout: 120000 })
+if (recordLocalOllama) {
+  if (demoResponse.status() !== 201 || demo.incident.mode !== 'local_ai_synthetic_demo') throw new Error(`One local Ollama call did not complete safely: ${demo.incident.mode}`)
+  await page.getByText('LOCAL AI · QWEN3.5:9B · SYNTHETIC', { exact: true }).waitFor({ state: 'visible', timeout: 10000 })
+  await caption('One real qwen3.5:9b call analyzed the bundled sample. The other five handoffs are deterministic; officer review is still required.')
+} else {
+  await caption('No live AI configured. The built-in synthetic demo is clearly marked as deterministic simulation.')
+}
 await pause(18000)
 
 await caption('3 / SIX SPECIALISTS  ·  Expand the trace to inspect handoffs, plan, input/output, observation and source evidence.')
@@ -101,7 +116,9 @@ if (resolutionResponse.status() !== 200 || resolution.resolved !== true || resol
 await pause(16000)
 
 await scrollTop()
-await caption('ROADGUARD AI  ·  41 local tests  ·  no live Gemini, Maps, Firebase, traffic feed, hosted deployment or alert dispatch shown.')
+await caption(recordLocalOllama
+  ? 'ROADGUARD AI  ·  62 backend tests  ·  ONE LOCAL INFERENCE  ·  no Maps, Firebase, traffic feed or alert dispatch shown.'
+  : 'ROADGUARD AI  ·  62 backend tests  ·  no live Gemini, Maps, Firebase, traffic feed, hosted inference or alert dispatch shown.')
 await pause(15000)
 if (errors.length) throw new Error(`Browser errors: ${errors.join('; ')}`)
 if (externalRequests.length) throw new Error(`Non-local requests occurred: ${externalRequests.join('; ')}`)

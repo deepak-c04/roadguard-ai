@@ -40,6 +40,7 @@ flowchart TD
   S -. optional mirror .-> F[(Firestore)]
   B -. token + claims .-> FA[Firebase Auth]
   O -. configured only .-> M[Gemini via Google ADK]
+  A -. opt-in local demo only .-> OL[One qwen3.5:9b call at 127.0.0.1:11434]
 ```
 
 ## Specialist contracts
@@ -54,6 +55,8 @@ flowchart TD
 | Incident Resolution Agent | Authorized resolution note and evidence | Does not resolve on its own; demo resolution is marked synthetic. |
 
 Each specialist receives a structured Pydantic handoff containing the incident id, goal, registered evidence source IDs and trust labels, prior findings and review status, plus current incident context. The agent may cite only IDs in that provenance register; an unknown or missing citation blocks the agent and all downstream work. In live AI mode, the backend makes one Gemini-backed ADK agent invocation for each specialist, maximum 6 total, with a 24-second per-agent timeout and 6 KB context cap. Handoffs do not retry automatically; a timeout stops later model calls and tools. The UI shows the plan, input, output, observation, and state for each step and for the actual persistence and Routes tool operations. A single deterministic review pass requires successful handoffs, authorized verification, no unsupported route claims and no publication attempt. Rejected drafts stay on hold for a human.
+
+When `ROADGUARD_LOCAL_OLLAMA_ENABLED=true` in a non-hosted process, the exact built-in synthetic demo fixture may invoke qwen3.5:9b once for Accident Report Analyzer at the fixed loopback URL. The five following specialist handoffs are deterministic and labeled simulated; no Ollama retry, alternate model, remote provider, Routes call, or alert dispatch follows. The local prompt and response are size-bounded and use a JSON schema whose evidence IDs are selected from the registered handoff. Invalid citations or a failed call stop the workflow before route or approval work. Public reports and hosted requests never enter the Ollama path.
 
 The Routes tool call is gated by authorized Firebase traffic-police verification, that officer's explicit confirmation of the reported map pin, and a destination explicitly supplied with the report. Any missing condition prevents the API request and leaves route output empty. Responses are accepted only with `status=live`; stale/unavailable response payloads are discarded.
 

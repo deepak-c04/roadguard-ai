@@ -13,7 +13,7 @@ from .models import Handoff
 from .revisions import evidence_revision, report_revision
 
 SPECIALISTS = [
-    ("Accident Report Analyzer", "Extract only facts explicitly present in a public accident report. Do not infer casualties, causes, or road closures."),
+    ("Accident Report Analyzer", integrations.LOCAL_OLLAMA_ANALYZER_INSTRUCTION),
     ("Verification Assistant", "Assess what evidence is present and whether an authorized traffic-police verification exists. Never convert an unverified report into a verified fact."),
     ("Traffic Impact Analyzer", "Describe traffic impacts only when supported by verified inputs or live data. Otherwise state that impact is unknown."),
     ("Alternative Route Planner", "Use only route results supplied by Google Routes API. If none are supplied, say route options are unavailable; never invent routes or conditions."),
@@ -70,6 +70,20 @@ async def _gateway_specialist(name: str, instruction: str, context: dict[str, An
     return _parse_json(text)
 
 
+async def _ollama_specialist(name: str, instruction: str, context: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Run the one permitted local model call for the bundled synthetic report."""
+    if name != SPECIALISTS[0][0]:
+        raise RuntimeError("The single local Ollama inference is limited to Accident Report Analyzer")
+    result = await integrations.generate_local_ollama(instruction=instruction, context=context)
+    output = _parse_json(result["content"])
+    if not isinstance(output.get("summary"), str) or output.get("needs_review") is not True:
+        raise RuntimeError("Local Ollama response failed the required human-review schema")
+    call = {"endpoint": integrations.LOCAL_OLLAMA_URL, "model": result["model"], "done": result["done"],
+            "inference_count": 1, "output_chars": len(result["content"]),
+            "total_duration_ns": result.get("total_duration_ns")}
+    return output, call
+
+
 def _step(agent: str, kind: str, input_text: str, output: Any, observation: str, state: str = "done") -> dict[str, Any]:
     return {"id": str(uuid4())[:8], "agent": agent, "kind": kind, "input": input_text[:500],
             "output": json.dumps(output, ensure_ascii=False)[:1000] if not isinstance(output, str) else output[:1000],
@@ -87,7 +101,11 @@ async def run_workflow(incident: dict[str, Any], *, simulation: bool = False, ga
     findings: dict[str, Any] = {}
     routes: list[dict[str, Any]] = []
     live_gateway = simulation and integrations.ai_gateway_ready(oidc_token=gateway_token)
+    local_ollama_requested = simulation and integrations.local_ollama_enabled()
+    local_ollama_fixture_matches = integrations.is_builtin_synthetic_demo(incident)
+    live_ollama = local_ollama_requested and local_ollama_fixture_matches
     gateway_failed = False
+    ollama_failed = False
     live_ai = bool(integrations.GEMINI_KEY) and not simulation and not os.getenv("VERCEL")
     verification_attestation = next((item for item in incident.get("evidence_provenance", [])
                                      if item.get("id") == f"police-verification:{incident['id']}"), None)
@@ -95,7 +113,8 @@ async def run_workflow(incident: dict[str, Any], *, simulation: bool = False, ga
     verification_revision = verification_attestation.get("report_revision") if verification_attestation else None
     verified = incident.get("verification") == "verified" and verification_revision == report_revision
     location_verified = incident.get("location_verified") is True
-    workflow_failure: str | None = None
+    workflow_failure: str | None = ("local Ollama only accepts the exact built-in synthetic demo fixture"
+                                     if local_ollama_requested and not local_ollama_fixture_matches else None)
     route_version = int(incident.get("route_version", 0))
     provenance = list(incident.get("evidence_provenance", []))
     if not provenance:
@@ -137,6 +156,7 @@ async def run_workflow(incident: dict[str, Any], *, simulation: bool = False, ga
                    "verified": verified, "routes": routes, "mode": "synthetic_demo" if simulation else ("live_ai" if live_ai else "live_services_unavailable")}
         handoff_input = f"Handoff {index + 1}/6 · {name} · Goal: {handoff.goal}"
         start = time.monotonic()
+        ollama_call_attempted = False
         try:
             if live_gateway and gateway_failed:
                 output = {"status": "unavailable", "reason": "Pinned NVIDIA Free route failed; remaining model calls were stopped without fallback"}
@@ -150,6 +170,20 @@ async def run_workflow(incident: dict[str, Any], *, simulation: bool = False, ga
                 output: dict[str, Any] = await _adk_specialist(name, instruction, context)
                 observation = "ADK specialist returned a live Gemini-backed response; review its evidence before action."
                 state = "done"
+            elif live_ollama and index == 0:
+                ollama_call_attempted = True
+                output, ollama_call = await _ollama_specialist(name, instruction, context)
+                trace.append(_step(name, "tool call · ollama.chat",
+                                   json.dumps({"endpoint": integrations.LOCAL_OLLAMA_URL, "model": integrations.LOCAL_OLLAMA_MODEL,
+                                               "fixture": "built-in synthetic demo", "prompt_limit_chars": integrations.MAX_OLLAMA_PROMPT_CHARS,
+                                               "output_limit_tokens": integrations.MAX_OLLAMA_OUTPUT_TOKENS}), ollama_call,
+                                   "One inference completed against the loopback Ollama service; no remote provider, Routes API, or alert channel was called.", "done"))
+                observation = "One real local qwen3.5:9b inference reviewed the exact bundled synthetic report; registered evidence and police review are still required."
+                state = "done"
+            elif live_ollama:
+                output = _demo_output(index, incident, verified)
+                observation = "Rule-based synthetic follow-up; only the first specialist used one local Ollama inference. No further model request was made."
+                state = "simulated"
             elif simulation:
                 output = _demo_output(index, incident, verified)
                 observation = "Synthetic demo simulation only; no external model, authority, routing or dispatch was called."
@@ -175,6 +209,14 @@ async def run_workflow(incident: dict[str, Any], *, simulation: bool = False, ga
         except Exception as exc:
             if live_gateway:
                 gateway_failed = True
+            if live_ollama:
+                ollama_failed = True
+                if ollama_call_attempted:
+                    trace.append(_step(name, "tool call · ollama.chat",
+                                       json.dumps({"endpoint": integrations.LOCAL_OLLAMA_URL, "model": integrations.LOCAL_OLLAMA_MODEL,
+                                                   "fixture": "built-in synthetic demo", "inference_count": 1}),
+                                       {"status": "failed", "error_type": type(exc).__name__},
+                                       "Local inference failed; no retry or remote-provider fallback was attempted.", "blocked"))
             timed_out = isinstance(exc, (TimeoutError, asyncio.TimeoutError))
             failure = f"{name} timed out" if timed_out else f"{name} failed ({type(exc).__name__})"
             workflow_failure = failure
@@ -271,7 +313,13 @@ async def run_workflow(incident: dict[str, Any], *, simulation: bool = False, ga
     incident["status"] = "awaiting_review" if simulation else ("needs_verification" if not verified else "awaiting_review")
     incident["alert_state"] = "pending" if simulation else "draft"
     live_agent_success = any(x["kind"] == "specialist handoff" and x["state"] == "done" for x in trace)
-    incident["mode"] = ("live_ai_synthetic_demo" if live_gateway and live_agent_success else "synthetic_demo") if simulation else ("live_ai" if live_agent_success else "live_services_unavailable")
+    if simulation:
+        incident["mode"] = ("local_ai_synthetic_demo" if live_ollama and live_agent_success else
+                             "local_ollama_failed" if ollama_failed else
+                             "local_ollama_blocked" if local_ollama_requested else
+                             "live_ai_synthetic_demo" if live_gateway and live_agent_success else "synthetic_demo")
+    else:
+        incident["mode"] = "live_ai" if live_agent_success else "live_services_unavailable"
     incident["workflow_bounded"] = len(SPECIALISTS[:MAX_HANDOFFS]) == MAX_HANDOFFS
     return incident
 

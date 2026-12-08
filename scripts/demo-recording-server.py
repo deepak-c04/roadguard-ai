@@ -8,12 +8,16 @@ recording_dir = ROOT / "work" / "demo-recording"
 recording_dir.mkdir(parents=True, exist_ok=True)
 database_path = recording_dir / "roadguard.sqlite"
 database_path.unlink(missing_ok=True)
+record_local_ollama = os.getenv("ROADGUARD_RECORD_LOCAL_OLLAMA", "").lower() == "true"
 for name in (
     "VERCEL", "DATABASE_URL", "VERCEL_OIDC_TOKEN", "ROADGUARD_AI_GATEWAY_FREE_ROUTE_CONFIRMED",
     "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_MAPS_API_KEY", "FIREBASE_PROJECT_ID",
+    "ROADGUARD_LOCAL_OLLAMA_ENABLED", "ROADGUARD_RECORD_LOCAL_OLLAMA",
     "FIREBASE_SERVICE_ACCOUNT_JSON", "GOOGLE_APPLICATION_CREDENTIALS",
 ):
     os.environ.pop(name, None)
+if record_local_ollama:
+    os.environ["ROADGUARD_LOCAL_OLLAMA_ENABLED"] = "true"
 os.environ["ROADGUARD_DB_PATH"] = str(database_path)
 sys.path.insert(0, str(ROOT))
 
