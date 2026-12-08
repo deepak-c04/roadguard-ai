@@ -7,6 +7,17 @@ import httpx
 GEMINI_KEY = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
 MAPS_KEY = os.getenv("GOOGLE_MAPS_API_KEY")
 FIREBASE_PROJECT = os.getenv("FIREBASE_PROJECT_ID")
+VERCEL_GATEWAY_MODEL = "nvidia/nemotron-3.5-lightning-free"
+VERCEL_GATEWAY_URL = "https://ai-gateway.vercel.sh/v1/chat/completions"
+MAX_GATEWAY_PROMPT_CHARS = 5000
+MAX_GATEWAY_OUTPUT_TOKENS = 512
+SYNTHETIC_DEMO_REPORT = {
+    "title": "Two-vehicle collision",
+    "location": "Tank Bund Road, near Hussain Sagar",
+    "description": "Synthetic demo report: two vehicles are stopped near the curb. No injury or lane closure has been verified.",
+    "lat": 17.4239,
+    "lng": 78.4738,
+}
 
 _firebase_app: Any = None
 _firestore: Any = None
@@ -23,7 +34,11 @@ def init_firebase() -> None:
         from firebase_admin import credentials, firestore
         if not firebase_admin._apps:
             credential_path = os.getenv("GOOGLE_APPLICATION_CREDENTIALS")
-            credential = credentials.Certificate(credential_path) if credential_path else credentials.ApplicationDefault()
+            service_account_json = os.getenv("FIREBASE_SERVICE_ACCOUNT_JSON")
+            if service_account_json:
+                credential = credentials.Certificate(json.loads(service_account_json))
+            else:
+                credential = credentials.Certificate(credential_path) if credential_path else credentials.ApplicationDefault()
             _firebase_app = firebase_admin.initialize_app(credential, {"projectId": FIREBASE_PROJECT})
         else:
             _firebase_app = firebase_admin.get_app()
@@ -34,17 +49,77 @@ def init_firebase() -> None:
 
 
 def service_status() -> dict[str, Any]:
+    gateway = ai_gateway_ready()
     return {
         "gemini": bool(GEMINI_KEY),
+        "vercel_ai_gateway": gateway,
         "maps": bool(MAPS_KEY),
         "firebase": _firestore is not None,
         "status": {
             "gemini": "configured" if GEMINI_KEY else "not_configured",
+            "vercel_ai_gateway": "ready_synthetic_demo_only" if gateway else "not_configured_or_not_confirmed",
             "maps": "configured" if MAPS_KEY else "not_configured",
             "firebase": "configured" if _firestore is not None else "not_configured",
             "firebase_detail": _firebase_error,
         },
     }
+
+
+def ai_gateway_ready() -> bool:
+    """Only enable the fixed Free NVIDIA route after an explicit dashboard check."""
+    return bool(
+        os.getenv("VERCEL")
+        and os.getenv("VERCEL_OIDC_TOKEN")
+        and os.getenv("ROADGUARD_AI_GATEWAY_FREE_ROUTE_CONFIRMED", "").lower() == "true"
+    )
+
+
+async def generate_gateway_text(*, instruction: str, context: dict[str, Any]) -> str:
+    """Call the pinned Vercel AI Gateway route; never use another model/provider."""
+    if not ai_gateway_ready():
+        raise RuntimeError("Vercel AI Gateway Free route is not confirmed")
+    incident = context.get("incident") or {}
+    if incident.get("source") != "synthetic_demo" or not all(incident.get(key) == value for key, value in SYNTHETIC_DEMO_REPORT.items()):
+        raise RuntimeError("Hosted AI accepts only the built-in synthetic incident fixture")
+    token = os.environ["VERCEL_OIDC_TOKEN"]
+    handoff = context.get("handoff") or {}
+    findings = handoff.get("prior_findings") or {}
+    safe_context = {
+        "incident": {**SYNTHETIC_DEMO_REPORT, "source": "synthetic_demo"},
+        "verified": bool(context.get("verified")),
+        "mode": "synthetic_demo",
+        "handoff": {
+            "goal": str(handoff.get("goal", ""))[:240],
+            "evidence": [str(item)[:240] for item in handoff.get("evidence", [])[:4]],
+            "prior_findings": {str(key)[:80]: json.dumps(value, ensure_ascii=False)[:240] for key, value in list(findings.items())[:6]},
+        },
+        "routes": [{key: route.get(key) for key in ("duration", "distance_meters", "description", "source")} for route in context.get("routes", [])[:3]],
+    }
+    prompt = json.dumps({"instruction": instruction[:500], "context": safe_context}, ensure_ascii=False)
+    if len(prompt) > MAX_GATEWAY_PROMPT_CHARS:
+        raise ValueError("Synthetic AI prompt exceeds the configured size limit")
+    body = {
+        "model": VERCEL_GATEWAY_MODEL,
+        "messages": [{"role": "user", "content": prompt}],
+        "max_tokens": MAX_GATEWAY_OUTPUT_TOKENS,
+        "temperature": 0.1,
+        "providerOptions": {"gateway": {"only": ["nvidia"]}},
+    }
+    async with httpx.AsyncClient(timeout=20) as client:
+        response = await client.post(
+            VERCEL_GATEWAY_URL,
+            json=body,
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        )
+    if response.status_code >= 400:
+        raise RuntimeError(f"Vercel AI Gateway returned HTTP {response.status_code}")
+    try:
+        content = response.json()["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError, ValueError) as exc:
+        raise RuntimeError("Vercel AI Gateway returned an invalid response") from exc
+    if not isinstance(content, str) or not content.strip():
+        raise RuntimeError("Vercel AI Gateway returned no text")
+    return content[:4000]
 
 
 async def compute_routes(origin: tuple[float, float], destination: tuple[float, float]) -> dict[str, Any]:

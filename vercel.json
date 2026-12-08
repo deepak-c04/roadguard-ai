@@ -1,0 +1,12 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "fastapi",
+  "buildCommand": "npm run build",
+  "fluid": true,
+  "functions": {
+    "app.py": {
+      "maxDuration": 180,
+      "includeFiles": "{backend/migrations/**,dist/**}"
+    }
+  }
+}

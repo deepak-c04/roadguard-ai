@@ -1,0 +1,232 @@
+import asyncio
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from backend import agents, integrations, store
+from backend import main as api
+from backend.models import PublicReport
+from fastapi import HTTPException
+from starlette.requests import Request
+
+
+class ServerlessAdapterTests(unittest.TestCase):
+    def setUp(self):
+        self.tempdir = tempfile.TemporaryDirectory()
+        self.old_db_path = store.DB_PATH
+        store.DB_PATH = str(Path(self.tempdir.name) / "adapter.sqlite")
+        self.env = patch.dict(os.environ, {}, clear=True)
+        self.env.start()
+        store.initialize()
+
+    @staticmethod
+    def demo_context():
+        return {"incident": {**integrations.SYNTHETIC_DEMO_REPORT, "source": "synthetic_demo"}}
+
+    def tearDown(self):
+        store.DB_PATH = self.old_db_path
+        self.env.stop()
+        self.tempdir.cleanup()
+
+    def test_local_without_secrets_keeps_sqlite_and_gateway_does_not_network(self):
+        self.assertFalse(store.using_postgres())
+        self.assertIsNone(store.get("missing"))
+        post = AsyncMock(side_effect=AssertionError("network must not be called"))
+
+        class Client:
+            def __init__(self, *args, **kwargs): pass
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): return None
+            async def post(self, *args, **kwargs): return await post(*args, **kwargs)
+
+        with patch.object(integrations.httpx, "AsyncClient", Client):
+            with self.assertRaisesRegex(RuntimeError, "not confirmed"):
+                asyncio.run(integrations.generate_gateway_text(instruction="test", context=self.demo_context()))
+        post.assert_not_awaited()
+
+    def test_vercel_requirements_keep_google_adk_out_of_serverless_runtime(self):
+        root_requirements = Path(__file__).resolve().parents[2] / "requirements.txt"
+        local_requirements = Path(__file__).resolve().parents[1] / "requirements.txt"
+        self.assertNotIn("google-adk", root_requirements.read_text(encoding="utf-8").lower())
+        self.assertIn("google-adk", local_requirements.read_text(encoding="utf-8").lower())
+
+    def test_neon_migration_is_repeatable_and_uses_idempotent_ddl(self):
+        migration = store.MIGRATION.read_text(encoding="utf-8")
+        statements = [item.strip() for item in migration.split(";") if item.strip()]
+        self.assertTrue(statements)
+        self.assertTrue(all("CREATE TABLE IF NOT EXISTS" in item or "CREATE INDEX IF NOT EXISTS" in item for item in statements))
+        connection = MagicMock()
+        with patch.dict(os.environ, {"DATABASE_URL": "postgresql://fixture.invalid/roadguard"}), patch.object(store, "_postgres_connect", return_value=connection):
+            store.initialize()
+            store.initialize()
+        self.assertEqual(connection.__enter__.return_value.execute.call_count, len(statements) * 2)
+
+    def test_vercel_without_database_fails_closed_without_sqlite_fallback(self):
+        db_path = Path(self.tempdir.name) / "must-not-exist.sqlite"
+        store.DB_PATH = str(db_path)
+        with patch.dict(os.environ, {"VERCEL": "1"}, clear=True):
+            with self.assertRaisesRegex(store.StoreUnavailable, "SQLite fallback is disabled"):
+                store.initialize()
+        self.assertFalse(db_path.exists())
+
+    def test_sqlite_global_and_caller_quotas_reset_by_window(self):
+        self.assertTrue(store.consume_quota("demo", "client-a", limit=2, window_seconds=60, now=120))
+        self.assertTrue(store.consume_quota("demo", "client-a", limit=2, window_seconds=60, now=121))
+        self.assertFalse(store.consume_quota("demo", "client-a", limit=2, window_seconds=60, now=122))
+        self.assertFalse(store.consume_quota("demo", "client-b", limit=2, window_seconds=60, now=123))
+        self.assertTrue(store.consume_quota("demo", "client-a", limit=2, window_seconds=60, now=180))
+
+    def test_neon_connection_error_does_not_fall_back_to_sqlite(self):
+        db_path = Path(self.tempdir.name) / "must-not-write.sqlite"
+        store.DB_PATH = str(db_path)
+        incident = {"id": "RG-TEST", "created_at": "2026-12-08T00:00:00+00:00"}
+        with patch.dict(os.environ, {"DATABASE_URL": "postgresql://fixture.invalid/roadguard"}), patch.object(store, "_postgres_connect", side_effect=store.StoreUnavailable("fixture unavailable")):
+            with self.assertRaisesRegex(store.StoreUnavailable, "fixture unavailable"):
+                store.save(incident)
+        self.assertFalse(db_path.exists())
+
+    def test_gateway_request_is_fixed_to_free_model_and_nvidia_with_bounded_output(self):
+        observed = {}
+
+        class Response:
+            status_code = 200
+            def json(self):
+                return {"choices": [{"message": {"content": "x" * 5000}}]}
+
+        class Client:
+            def __init__(self, *args, **kwargs): pass
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): return None
+            async def post(self, url, *, json, headers):
+                observed.update(url=url, body=json, headers=headers)
+                return Response()
+
+        env = {"VERCEL": "1", "VERCEL_OIDC_TOKEN": "test-oidc-token", "ROADGUARD_AI_GATEWAY_FREE_ROUTE_CONFIRMED": "true"}
+        with patch.dict(os.environ, env), patch.object(integrations.httpx, "AsyncClient", Client):
+            output = asyncio.run(integrations.generate_gateway_text(instruction="Only synthetic", context=self.demo_context()))
+        self.assertEqual(len(output), 4000)
+        self.assertEqual(observed["url"], integrations.VERCEL_GATEWAY_URL)
+        self.assertEqual(observed["body"]["model"], "nvidia/nemotron-3.5-lightning-free")
+        self.assertEqual(observed["body"]["providerOptions"]["gateway"]["only"], ["nvidia"])
+        self.assertEqual(observed["body"]["max_tokens"], 512)
+        self.assertLessEqual(len(observed["body"]["messages"][0]["content"]), integrations.MAX_GATEWAY_PROMPT_CHARS)
+        self.assertEqual(observed["headers"]["Authorization"], "Bearer test-oidc-token")
+
+    def test_gateway_rejects_unbounded_prompt_and_unavailable_route_without_fallback(self):
+        post = AsyncMock()
+
+        class Client:
+            def __init__(self, *args, **kwargs): pass
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): return None
+            async def post(self, *args, **kwargs): return await post(*args, **kwargs)
+
+        env = {"VERCEL": "1", "VERCEL_OIDC_TOKEN": "test-oidc-token", "ROADGUARD_AI_GATEWAY_FREE_ROUTE_CONFIRMED": "true"}
+        with patch.dict(os.environ, env), patch.object(integrations.httpx, "AsyncClient", Client), patch.object(integrations, "MAX_GATEWAY_PROMPT_CHARS", 80):
+            with self.assertRaisesRegex(ValueError, "size limit"):
+                asyncio.run(integrations.generate_gateway_text(instruction="test", context=self.demo_context()))
+        post.assert_not_awaited()
+
+        class FailedResponse:
+            status_code = 503
+
+        class FailedClient:
+            def __init__(self, *args, **kwargs): pass
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): return None
+            async def post(self, *args, **kwargs): return FailedResponse()
+
+        with patch.dict(os.environ, env), patch.object(integrations.httpx, "AsyncClient", FailedClient):
+            with self.assertRaisesRegex(RuntimeError, "HTTP 503"):
+                asyncio.run(integrations.generate_gateway_text(instruction="test", context=self.demo_context()))
+
+    def test_gateway_rejects_public_incident_context_before_network(self):
+        client_constructor = MagicMock()
+        env = {"VERCEL": "1", "VERCEL_OIDC_TOKEN": "test-oidc-token", "ROADGUARD_AI_GATEWAY_FREE_ROUTE_CONFIRMED": "true"}
+        with patch.dict(os.environ, env), patch.object(integrations.httpx, "AsyncClient", client_constructor):
+            with self.assertRaisesRegex(RuntimeError, "only the built-in synthetic incident"):
+                asyncio.run(integrations.generate_gateway_text(instruction="test", context={"incident": {"source": "public_report", "description": "private report"}}))
+        client_constructor.assert_not_called()
+
+    def test_hosted_gateway_is_never_used_for_public_incident_data(self):
+        generate = AsyncMock(return_value={"summary": "must not be called"})
+        incident = {
+            "id": "RG-TEST", "title": "Synthetic test", "location": "Test junction", "description": "Synthetic fixture data only.",
+            "lat": 17.4, "lng": 78.4, "source": "public_report", "verification": "unverified", "created_at": "2026-12-08T00:00:00+00:00",
+        }
+        with patch.dict(os.environ, {"VERCEL": "1", "VERCEL_OIDC_TOKEN": "test-token", "ROADGUARD_AI_GATEWAY_FREE_ROUTE_CONFIRMED": "true"}), \
+                patch("backend.agents.integrations.ai_gateway_ready", return_value=True), \
+                patch("backend.agents._gateway_specialist", generate), patch("backend.agents.store.save"):
+            result = asyncio.run(agents.run_workflow(incident))
+        generate.assert_not_awaited()
+        self.assertEqual(result["mode"], "live_services_unavailable")
+        self.assertTrue(all("never sent to the hosted Free AI route" in step["observation"] for step in result["trace"] if step["kind"] == "specialist handoff"))
+
+    def test_synthetic_hosted_flow_uses_gateway_adapter_without_importing_adk_or_routes(self):
+        gateway = AsyncMock(return_value={"summary": "synthetic test result", "needs_review": True})
+        route = AsyncMock()
+        adk = AsyncMock(side_effect=AssertionError("Vercel must not invoke local Google ADK"))
+        incident = {
+            "id": "RG-SAMPLE", "title": "Two-vehicle collision", "location": "Tank Bund Road", "description": "Synthetic demo report only.",
+            "lat": 17.4239, "lng": 78.4738, "source": "synthetic_demo", "verification": "unverified", "created_at": "2026-12-08T00:00:00+00:00",
+        }
+        with patch.dict(os.environ, {"VERCEL": "1", "VERCEL_OIDC_TOKEN": "test-token", "ROADGUARD_AI_GATEWAY_FREE_ROUTE_CONFIRMED": "true"}), \
+                patch("backend.agents.integrations.ai_gateway_ready", return_value=True), \
+                patch("backend.agents._gateway_specialist", gateway), patch("backend.agents._adk_specialist", adk), \
+                patch("backend.agents.integrations.compute_routes", route), patch("backend.agents.store.save"):
+            result = asyncio.run(agents.run_workflow(incident, simulation=True))
+        self.assertEqual(gateway.await_count, 6)
+        adk.assert_not_awaited()
+        route.assert_not_awaited()
+        self.assertEqual(result["mode"], "live_ai_synthetic_demo")
+        self.assertTrue(all(step["state"] == "done" for step in result["trace"] if step["kind"] == "specialist handoff"))
+
+    def test_gateway_failure_stops_following_calls_without_model_fallback(self):
+        gateway = AsyncMock(side_effect=RuntimeError("fixture route unavailable"))
+        incident = {
+            "id": "RG-SAMPLE", "title": "Two-vehicle collision", "location": "Tank Bund Road", "description": "Synthetic demo report only.",
+            "lat": 17.4239, "lng": 78.4738, "source": "synthetic_demo", "verification": "unverified", "created_at": "2026-12-08T00:00:00+00:00",
+        }
+        with patch.dict(os.environ, {"VERCEL": "1", "VERCEL_OIDC_TOKEN": "test-token", "ROADGUARD_AI_GATEWAY_FREE_ROUTE_CONFIRMED": "true"}), \
+                patch("backend.agents.integrations.ai_gateway_ready", return_value=True), \
+                patch("backend.agents._gateway_specialist", gateway), patch("backend.agents._adk_specialist", new_callable=AsyncMock) as adk, \
+                patch("backend.agents.store.save"):
+            result = asyncio.run(agents.run_workflow(incident, simulation=True))
+        gateway.assert_awaited_once()
+        adk.assert_not_awaited()
+        steps = [step for step in result["trace"] if step["kind"] == "specialist handoff"]
+        self.assertEqual(len(steps), 6)
+        self.assertTrue(all(step["state"] == "blocked" for step in steps))
+        self.assertTrue(all("without fallback" in step["output"] or "not attempted" in step["observation"] for step in steps[1:]))
+
+    def test_ai_gateway_confirmation_gate_fails_closed(self):
+        env = {"VERCEL": "1", "VERCEL_OIDC_TOKEN": "test-token"}
+        with patch.dict(os.environ, env, clear=True):
+            self.assertFalse(integrations.ai_gateway_ready())
+
+    def test_hosted_report_intake_is_rejected_before_any_ai_or_database_write(self):
+        request = Request({"type": "http", "method": "POST", "path": "/api/reports", "headers": [], "client": ("127.0.0.1", 1234), "server": ("test", 80), "scheme": "http", "query_string": b""})
+        payload = PublicReport(title="Synthetic test", location="Test junction", description="Synthetic fixture report only.", lat=17.4, lng=78.4)
+        with patch.dict(os.environ, {"VERCEL": "1"}, clear=True), patch.object(store, "save") as save, patch.object(agents, "run_workflow", new_callable=AsyncMock) as workflow:
+            with self.assertRaises(HTTPException) as raised:
+                asyncio.run(api.submit_report(payload, request))
+        self.assertEqual(raised.exception.status_code, 403)
+        save.assert_not_called()
+        workflow.assert_not_awaited()
+
+    def test_request_burst_cap_returns_retry_after(self):
+        request = Request({"type": "http", "method": "POST", "path": "/api/demo/run", "headers": [], "client": ("127.0.0.1", 1234), "server": ("test", 80), "scheme": "http", "query_string": b""})
+        with patch("backend.main.time.time", return_value=180), patch("backend.store.time.time", return_value=180):
+            api._consume_quota(request, "burst-test", limit=5, window_seconds=86400, burst_limit=2, burst_window_seconds=60)
+            api._consume_quota(request, "burst-test", limit=5, window_seconds=86400, burst_limit=2, burst_window_seconds=60)
+            with self.assertRaises(HTTPException) as raised:
+                api._consume_quota(request, "burst-test", limit=5, window_seconds=86400, burst_limit=2, burst_window_seconds=60)
+        self.assertEqual(raised.exception.status_code, 429)
+        self.assertEqual(raised.exception.headers["Retry-After"], "60")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

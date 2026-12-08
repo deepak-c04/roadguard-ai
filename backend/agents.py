@@ -63,6 +63,12 @@ async def _adk_specialist(name: str, instruction: str, context: dict[str, Any]) 
     return _parse_json("\n".join(outputs))
 
 
+async def _gateway_specialist(name: str, instruction: str, context: dict[str, Any]) -> dict[str, Any]:
+    """Vercel deployment adapter; caller must supply the built-in synthetic demo only."""
+    text = await integrations.generate_gateway_text(instruction=instruction, context=context)
+    return _parse_json(text)
+
+
 def _step(agent: str, kind: str, input_text: str, output: Any, observation: str, state: str = "done") -> dict[str, Any]:
     return {"id": str(uuid4())[:8], "agent": agent, "kind": kind, "input": input_text[:500],
             "output": json.dumps(output, ensure_ascii=False)[:1000] if not isinstance(output, str) else output[:1000],
@@ -73,7 +79,9 @@ async def run_workflow(incident: dict[str, Any], *, simulation: bool = False) ->
     trace: list[dict[str, Any]] = []
     findings: dict[str, Any] = {}
     routes: list[dict[str, Any]] = []
-    live_ai = bool(integrations.GEMINI_KEY) and not simulation
+    live_gateway = simulation and integrations.ai_gateway_ready()
+    gateway_failed = False
+    live_ai = bool(integrations.GEMINI_KEY) and not simulation and not os.getenv("VERCEL")
     verified = incident.get("verification") == "verified"
     for index, (name, instruction) in enumerate(SPECIALISTS[:MAX_HANDOFFS]):
         handoff = Handoff(incident_id=incident["id"], goal="coordinate a safe response using evidence only",
@@ -85,7 +93,15 @@ async def run_workflow(incident: dict[str, Any], *, simulation: bool = False) ->
         handoff_input = f"Handoff {index + 1}/6 · {name} · Goal: {handoff.goal}"
         start = time.monotonic()
         try:
-            if live_ai:
+            if live_gateway and gateway_failed:
+                output = {"status": "unavailable", "reason": "Pinned NVIDIA Free route failed; remaining model calls were stopped without fallback"}
+                observation = "The first Gateway request failed. No alternate provider/model or further request was attempted."
+                state = "blocked"
+            elif live_gateway:
+                output = await _gateway_specialist(name, instruction, context)
+                observation = "Synthetic demo fixture only; Vercel AI Gateway used its pinned Free NVIDIA route. Verify current provider terms before any use."
+                state = "done"
+            elif live_ai:
                 output: dict[str, Any] = await _adk_specialist(name, instruction, context)
                 observation = "ADK specialist returned a live Gemini-backed response; review its evidence before action."
                 state = "done"
@@ -94,8 +110,8 @@ async def run_workflow(incident: dict[str, Any], *, simulation: bool = False) ->
                 observation = "Synthetic demo simulation only; no external model, authority, routing or dispatch was called."
                 state = "simulated"
             else:
-                output = {"status": "unavailable", "reason": "Gemini/ADK credentials are not configured"}
-                observation = "No model call was made. This handoff is blocked until server credentials are configured."
+                output = {"status": "unavailable", "reason": "Gemini/ADK credentials are not configured for this request"}
+                observation = "No model call was made. Live reports are never sent to the hosted Free AI route."
                 state = "blocked"
             findings[name] = output
             trace.append(_step(name, "specialist handoff", handoff_input, output,
@@ -113,6 +129,8 @@ async def run_workflow(incident: dict[str, Any], *, simulation: bool = False) ->
                                    "Draft held for human approval; publishing is disabled. Unsupported route claims or any publication attempt fail this review.",
                                    "done" if review["ready_for_human_review"] else "blocked"))
         except Exception as exc:
+            if live_gateway:
+                gateway_failed = True
             output = {"status": "error", "reason": f"{type(exc).__name__}; retry after checking service configuration"}
             findings[name] = output
             trace.append(_step(name, "specialist handoff", handoff_input, output,
@@ -141,7 +159,7 @@ async def run_workflow(incident: dict[str, Any], *, simulation: bool = False) ->
     incident["status"] = "awaiting_review" if simulation else ("needs_verification" if not verified else "awaiting_review")
     incident["alert_state"] = "pending" if simulation else "draft"
     live_agent_success = any(x["kind"] == "specialist handoff" and x["state"] == "done" for x in trace)
-    incident["mode"] = "synthetic_demo" if simulation else ("live_ai" if live_agent_success else "live_services_unavailable")
+    incident["mode"] = ("live_ai_synthetic_demo" if live_gateway and live_agent_success else "synthetic_demo") if simulation else ("live_ai" if live_agent_success else "live_services_unavailable")
     incident["workflow_bounded"] = len(SPECIALISTS[:MAX_HANDOFFS]) == MAX_HANDOFFS
     return incident
 
