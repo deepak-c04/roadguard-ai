@@ -35,6 +35,17 @@ async function assertVisibleFocus(page, selector, label) {
   return style
 }
 
+async function assertFocusContainer(page, selector, label) {
+  const style = await page.locator(selector).evaluate(element => {
+    const css = getComputedStyle(element)
+    return { outlineStyle: css.outlineStyle, outlineWidth: parseFloat(css.outlineWidth), outlineColor: css.outlineColor }
+  })
+  if (style.outlineStyle === 'none' || style.outlineWidth < 2 || style.outlineColor !== 'rgb(125, 231, 191)') {
+    throw new Error(`${label} has no teal focus boundary: ${JSON.stringify(style)}`)
+  }
+  return style
+}
+
 async function contrast(page, selector) {
   return page.locator(selector).evaluate(element => {
     const rgb = value => (value.match(/[\d.]+/g) || []).slice(0, 3).map(Number)
@@ -97,13 +108,14 @@ async function runFlow(width) {
     const demo = page.getByRole('button', { name: /Run demo flow/ })
     await tabUntil(page, demo)
     const focus = await assertVisibleFocus(page, '.btn-primary', `Run demo at ${width}px`)
+    const focusBoundary = await assertFocusContainer(page, '.heading-actions', `Primary action at ${width}px`)
     console.log(`Starting demo ${run+1} ${width}px`)
     const response = page.waitForResponse(item => item.url().endsWith('/api/demo/run') && item.request().method() === 'POST')
     await page.keyboard.press('Enter')
     await response
     console.log(`Demo response received ${run+1} ${width}px`)
     await page.getByText('Two-vehicle collision', { exact: true }).first().waitFor()
-    results.push({ width, flow: `synthetic demo ${run + 1}`, focus })
+    results.push({ width, flow: `synthetic demo ${run + 1}`, focus, focusBoundary })
   }
 
   console.log(`Demos complete ${width}px`)
@@ -119,6 +131,7 @@ async function runFlow(width) {
   const approval = page.getByRole('button', { name: 'Review & approve' })
   await tabUntil(page, approval)
   const approvalFocus = await assertVisibleFocus(page, '.btn-approve', `Review control at ${width}px`)
+  const approvalBoundary = await assertFocusContainer(page, '.approval-row', `Review control at ${width}px`)
   const approvalResponse = page.waitForResponse(item => item.url().includes('/approve-alerts') && item.request().method() === 'POST')
   await page.keyboard.press('Enter')
   const approvalResult = await (await approvalResponse).json()
@@ -147,7 +160,7 @@ async function runFlow(width) {
 
   const dimensions = await page.evaluate(() => ({ viewport: innerWidth, document: document.documentElement.scrollWidth }))
   if (dimensions.document > dimensions.viewport) throw new Error(`Horizontal overflow at ${width}px: ${JSON.stringify(dimensions)}`)
-  results.push({ width, incidentSelection: incidentFocus, approval: approvalFocus, resolution: resolveFocus,
+  results.push({ width, incidentSelection: incidentFocus, approval: approvalFocus, approvalBoundary, resolution: resolveFocus,
     verification: 'accessible name present; Firebase token, pin confirmation and action disabled in this no-credential run',
     contrast: checks, dimensions })
   await page.close()

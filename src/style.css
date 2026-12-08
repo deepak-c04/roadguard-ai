@@ -13,3 +13,5 @@
 button:focus-visible{outline:2px solid #7de7bf!important;outline-offset:3px!important;box-shadow:0 0 0 3px #7de7bf!important}
 .btn-primary:focus-visible,.btn-approve:focus-visible{outline:2px solid #7de7bf!important;outline-offset:3px!important;box-shadow:0 0 0 3px #7de7bf!important}
 .authority-console input:focus-visible,.report-modal input:focus-visible,.report-modal textarea:focus-visible{outline:2px solid #7de7bf;outline-offset:2px}
+
+.heading-actions:has(.btn-primary:focus-visible),.approval-row:has(.btn-approve:focus-visible){outline:2px solid #7de7bf;outline-offset:4px;border-radius:8px}
