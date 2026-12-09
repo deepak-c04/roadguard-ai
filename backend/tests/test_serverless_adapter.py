@@ -52,7 +52,7 @@ class ServerlessAdapterTests(unittest.TestCase):
         local_requirements = Path(__file__).resolve().parents[1] / "requirements.txt"
         self.assertNotIn("google-adk", root_requirements.read_text(encoding="utf-8").lower())
         self.assertIn("google-adk", local_requirements.read_text(encoding="utf-8").lower())
-        self.assertNotIn("firebase-admin", root_requirements.read_text(encoding="utf-8").lower())
+        self.assertIn("firebase-admin", root_requirements.read_text(encoding="utf-8").lower())
         self.assertIn("firebase-admin", local_requirements.read_text(encoding="utf-8").lower())
 
     def test_neon_migration_is_repeatable_and_uses_idempotent_ddl(self):
