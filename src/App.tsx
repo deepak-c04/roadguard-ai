@@ -203,7 +203,7 @@ function App() {
   const latestDemoFailure = latestDemo?.trace?.find(step => step.kind === 'specialist handoff' && step.state === 'blocked' && /failed \(/i.test(step.observation))
   const latestOllamaSuccess = latestDemo?.mode === 'local_ai_synthetic_demo'
   const latestOllamaFailure = latestDemo?.mode === 'local_ollama_failed' || latestDemo?.mode === 'local_ollama_blocked'
-  const hasConfiguredService = ['gemini', 'vercel_ai_gateway', 'local_ollama', 'maps', 'firebase', 'firebase_auth_login']
+  const hasConfiguredService = ['gemini', 'vercel_ai_gateway', 'local_ollama', 'maps', 'routes', 'firebase', 'firebase_auth_login']
     .some(name => health?.services?.[name] === true)
   const overviewServiceLabel = health?.hosted
     ? hasConfiguredService ? 'HOSTED DEMO · PARTIAL SERVICES CONFIGURED · CALLS UNVERIFIED' : 'HOSTED DEMO · SERVICES NOT CONFIGURED'
@@ -225,8 +225,8 @@ function App() {
         : health?.hosted ? 'Unavailable' : 'Demo simulation'
   const routeStatus = selected?.routes?.length
     ? 'Live route response'
-    : !health?.services?.maps
-      ? 'Unavailable · Maps key missing'
+    : !health?.services?.routes
+      ? 'Unavailable · Routes key missing'
       : selected?.verification !== 'verified'
         ? 'Blocked · police verification required'
         : 'Waiting for confirmed pin and destination'
@@ -280,7 +280,7 @@ function App() {
       <div className="metric-grid">
         <Metric icon={<Siren size={18}/>} label="Active incidents" value={String(incidents.filter(i => !['resolved', 'rejected'].includes(i.status)).length).padStart(2, '0')} trend="Needs review" color="red"/>
         <Metric icon={<Clock3 size={18}/>} label="Avg. response time" value="—" trend="Not enough live data" color="blue"/>
-        <Metric icon={<Route size={18}/>} label="Routes verified" value={selected?.routes?.length ? String(selected.routes.length).padStart(2, '0') : '—'} trend={selected?.routes?.length ? 'Live route response' : health?.services?.maps ? 'No accepted route data' : 'Maps not configured'} color="amber"/>
+        <Metric icon={<Route size={18}/>} label="Routes verified" value={selected?.routes?.length ? String(selected.routes.length).padStart(2, '0') : '—'} trend={selected?.routes?.length ? 'Live route response' : health?.services?.routes ? 'No accepted route data' : 'Routes not configured'} color="amber"/>
         <Metric icon={<Users size={18}/>} label="Demo responders" value="03" trend="Sample roster · not live" color="green"/>
       </div>
       <div className="content-grid">
@@ -316,7 +316,7 @@ function App() {
         <div className="feature-grid">
           <article className="feature-card"><div className="feature-card-top"><b>Start with the built-in demo</b><span className="feature-state simulated">SYNTHETIC</span></div><p>Run demo flow uses a fictional incident. Read each specialist handoff in the execution trace. It does not report a real emergency.</p></article>
           <article className="feature-card"><div className="feature-card-top"><b>If an agent or review fails</b><span className="feature-state blocked">STOP</span></div><p>Review the trace and treat its output as unverified. Public incidents need traffic-police verification and passing specialist/safety review before approval.</p></article>
-          <article className="feature-card"><div className="feature-card-top"><b>Routes require verified inputs</b><span className="feature-state blocked">GATED</span></div><p>Police authorization, confirmed incident location, destination, and configured Maps service are required. The drawn map is only a schematic.</p></article>
+          <article className="feature-card"><div className="feature-card-top"><b>Routes require verified inputs</b><span className="feature-state blocked">GATED</span></div><p>Police authorization, confirmed incident location, destination, and a configured Google Routes service are required. The drawn map is only a schematic.</p></article>
           <article className="feature-card"><div className="feature-card-top"><b>Alerts are previews</b><span className="feature-state simulated">NO DISPATCH</span></div><p>No alert channel is connected. Speaker playback is local browser speech only; it is not broadcast to the public.</p></article>
           <article className="feature-card"><div className="feature-card-top"><b>Hosted demo privacy</b><span className="feature-state unavailable">SAMPLE ONLY</span></div><p>Hosted AI accepts only the bundled synthetic sample. The NVIDIA Free endpoint logs prompts and outputs; never enter real incident or personal data.</p></article>
           <article className="feature-card"><div className="feature-card-top"><b>Why controls are disabled</b><span className="feature-state blocked">CONFIGURATION</span></div><p>Police verification needs Firebase authorization; route planning needs Google Maps credentials. Hosted report intake is disabled by design.</p></article>

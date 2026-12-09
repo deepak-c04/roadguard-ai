@@ -154,7 +154,7 @@ def health(request: Request) -> dict[str, Any]:
     # Vercel's runtime OIDC token is request-scoped; never return or log it.
     oidc_token = request.headers.get("x-vercel-oidc-token")
     states = integrations.service_status(oidc_token=oidc_token)
-    configured = all(states[k] for k in ("gemini", "maps", "firebase"))
+    configured = all(states[k] for k in ("gemini", "maps", "routes", "firebase"))
     hosted = bool(os.getenv("VERCEL"))
     return {"ok": True, "mode": "live_credentials_configured" if configured else "demo", "hosted": hosted,
             "hosted_ai_policy": "built_in_synthetic_demo_only" if hosted else "local_configured_services",

@@ -7,6 +7,7 @@ from .revisions import report_revision
 
 GEMINI_KEY = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
 MAPS_KEY = os.getenv("GOOGLE_MAPS_API_KEY")
+ROUTES_KEY = os.getenv("GOOGLE_ROUTES_API_KEY") or MAPS_KEY
 FIREBASE_PROJECT = os.getenv("FIREBASE_PROJECT_ID")
 FIREBASE_WEB_API_KEY = os.getenv("FIREBASE_WEB_API_KEY")
 VERCEL_GATEWAY_MODEL = "nvidia/nemotron-3.5-lightning-free"
@@ -75,6 +76,7 @@ def service_status(*, oidc_token: str | None = None) -> dict[str, Any]:
         "vercel_ai_gateway": gateway,
         "local_ollama": local_ollama_enabled(),
         "maps": bool(MAPS_KEY),
+        "routes": bool(ROUTES_KEY),
         "firebase": _firestore is not None,
         "firebase_auth_login": bool(FIREBASE_WEB_API_KEY and _firebase_app is not None),
         "status": {
@@ -82,6 +84,7 @@ def service_status(*, oidc_token: str | None = None) -> dict[str, Any]:
             "vercel_ai_gateway": "ready_synthetic_demo_only" if gateway else "not_configured_or_not_confirmed",
             "local_ollama": "enabled_local_only_call_unverified" if local_ollama_enabled() else "not_enabled",
             "maps": "configured" if MAPS_KEY else "not_configured",
+            "routes": "configured_call_unverified" if ROUTES_KEY else "not_configured",
             "firebase": "configured" if _firestore is not None else "not_configured",
             "firebase_auth_login": "configured" if FIREBASE_WEB_API_KEY and _firebase_app is not None else "not_configured",
             "firebase_detail": _firebase_error,
@@ -270,7 +273,7 @@ async def generate_gateway_text(*, instruction: str, context: dict[str, Any], oi
 
 async def compute_routes(origin: tuple[float, float], destination: tuple[float, float]) -> dict[str, Any]:
     """Call Google Routes API or return an explicit unavailable state."""
-    if not MAPS_KEY:
+    if not ROUTES_KEY:
         return {"status": "unavailable", "reason": "Google Routes API key is not configured", "routes": []}
     payload = {
         "origin": {"location": {"latLng": {"latitude": origin[0], "longitude": origin[1]}}},
@@ -281,7 +284,7 @@ async def compute_routes(origin: tuple[float, float], destination: tuple[float, 
         "languageCode": "en-US",
         "units": "METRIC",
     }
-    headers = {"X-Goog-Api-Key": MAPS_KEY, "X-Goog-FieldMask": "routes.duration,routes.distanceMeters,routes.polyline.encodedPolyline,routes.description"}
+    headers = {"X-Goog-Api-Key": ROUTES_KEY, "X-Goog-FieldMask": "routes.duration,routes.distanceMeters,routes.polyline.encodedPolyline,routes.description"}
     async with httpx.AsyncClient(timeout=12) as client:
         response = await client.post("https://routes.googleapis.com/directions/v2:computeRoutes", json=payload, headers=headers)
         if response.status_code >= 400:

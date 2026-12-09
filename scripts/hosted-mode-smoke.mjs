@@ -24,7 +24,7 @@ await page.route(`${base}/api/health`, route => route.fulfill({
   contentType: 'application/json',
   body: JSON.stringify({
     ok: true, mode: 'demo', hosted: true,
-    services: { gemini: false, vercel_ai_gateway: true, local_ollama: false, maps: false, firebase: true, firebase_auth_login: true },
+    services: { gemini: false, vercel_ai_gateway: true, local_ollama: false, maps: false, routes: false, firebase: true, firebase_auth_login: true },
   }),
 }))
 await page.goto(base, { waitUntil: 'networkidle' })
@@ -33,12 +33,30 @@ await overviewStatus.waitFor({ state: 'visible' })
 if (!/HOSTED DEMO · PARTIAL SERVICES CONFIGURED · CALLS UNVERIFIED/.test(await overviewStatus.innerText())) {
   throw new Error(`Overview status did not reflect partial configuration: ${await overviewStatus.innerText()}`)
 }
+const initialRoutesCard = page.locator('#feature-availability .feature-card').filter({ has: page.getByText('Alternative routes', { exact: true }) })
+if (!/Routes key missing/.test(await initialRoutesCard.innerText()) || /Maps key missing/.test(await initialRoutesCard.innerText())) {
+  throw new Error(`Routes status must refer to the Routes key: ${await initialRoutesCard.innerText()}`)
+}
 await page.unroute(`${base}/api/health`)
 
 const response = await page.goto(base, { waitUntil: 'networkidle' })
 if (!/HOSTED DEMO · SERVICES NOT CONFIGURED/.test(await page.locator('.page-heading .eyebrow').innerText())) {
   throw new Error('Overview status did not reflect the credential-cleared mock environment')
 }
+await page.route(`${base}/api/health`, route => route.fulfill({
+  status: 200,
+  contentType: 'application/json',
+  body: JSON.stringify({
+    ok: true, mode: 'demo', hosted: true,
+    services: { gemini: false, vercel_ai_gateway: false, local_ollama: false, maps: false, routes: true, firebase: false, firebase_auth_login: false },
+  }),
+}))
+await page.reload({ waitUntil: 'networkidle' })
+const demoRoutesCard = page.locator('#feature-availability .feature-card').filter({ has: page.getByText('Alternative routes', { exact: true }) })
+if (/Routes key missing/.test(await demoRoutesCard.innerText())) throw new Error('A configured Routes key was incorrectly reported missing when Static Maps is unset')
+const staticMapCard = page.locator('#feature-availability .feature-card').filter({ has: page.getByText('Traffic map', { exact: true }) })
+if (!/Schematic · not live/.test(await staticMapCard.innerText())) throw new Error('Static imagery fallback must remain a labeled schematic without GOOGLE_MAPS_API_KEY')
+await page.unroute(`${base}/api/health`)
 const privacy = page.locator('.hosted-demo-notice')
 await privacy.waitFor({ state: 'visible' })
 const featureNames = [

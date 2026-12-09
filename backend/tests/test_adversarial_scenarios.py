@@ -24,6 +24,7 @@ class AdversarialScenarioTests(unittest.TestCase):
         store.initialize()
         integrations.GEMINI_KEY = None
         integrations.MAPS_KEY = None
+        integrations.ROUTES_KEY = None
         integrations._firebase_app = None
         integrations._firestore = None
         os.environ.pop("VERCEL", None)

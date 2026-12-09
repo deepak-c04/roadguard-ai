@@ -63,7 +63,7 @@ try {
     const request = route.request()
     const path = new URL(request.url()).pathname
     if (request.method() === 'GET' && path === '/api/health') {
-      await route.fulfill({ json: { mode: 'hosted_demo', hosted: true, services: { firebase: false, firebase_auth_login: false, maps: false, gemini: false, local_ollama: false, vercel_ai_gateway: false }, status: {} } })
+      await route.fulfill({ json: { mode: 'hosted_demo', hosted: true, services: { firebase: false, firebase_auth_login: false, maps: false, routes: false, gemini: false, local_ollama: false, vercel_ai_gateway: false }, status: {} } })
       return
     }
     if (request.method() === 'GET' && path === '/api/incidents') {

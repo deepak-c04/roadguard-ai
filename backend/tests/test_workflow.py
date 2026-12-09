@@ -24,6 +24,7 @@ class RoadGuardWorkflowTests(unittest.TestCase):
         store.initialize()
         integrations.GEMINI_KEY = None
         integrations.MAPS_KEY = None
+        integrations.ROUTES_KEY = None
         integrations._firebase_app = None
         integrations._firestore = None
         self.client = TestClient(app)
@@ -282,6 +283,41 @@ class RoadGuardWorkflowTests(unittest.TestCase):
         self.assertEqual(result["status"], "unavailable")
         self.assertEqual(result["routes"], [])
         self.assertIn("not configured", result["reason"])
+
+    def test_routes_demo_key_enables_routes_without_static_maps(self):
+        calls = []
+        class Response:
+            status_code = 200
+            def json(self):
+                return {"routes": [{"duration": "500s", "distanceMeters": 3200,
+                                    "polyline": {"encodedPolyline": "synthetic-polyline"}}]}
+        class Client:
+            def __init__(self, *args, **kwargs): pass
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): return None
+            async def post(self, url, *, json, headers):
+                calls.append((url, json, dict(headers)))
+                return Response()
+
+        with patch.object(integrations, "ROUTES_KEY", "fixture-demo-key"), \
+                patch.object(integrations, "MAPS_KEY", None), \
+                patch.object(integrations.httpx, "AsyncClient", Client):
+            result = asyncio.run(integrations.compute_routes((17.4, 78.4), (17.5, 78.5)))
+            with self.assertRaisesRegex(RuntimeError, "not configured"):
+                asyncio.run(integrations.fetch_static_map(17.4, 78.4))
+
+        self.assertEqual(result["status"], "live")
+        self.assertEqual(result["routes"][0]["source"], "Google Routes API")
+        self.assertEqual(calls[0][2]["X-Goog-Api-Key"], "fixture-demo-key")
+
+    def test_service_status_distinguishes_routes_key_from_static_map_key(self):
+        with patch.object(integrations, "ROUTES_KEY", "fixture-demo-key"), \
+                patch.object(integrations, "MAPS_KEY", None), \
+                patch.object(integrations, "ai_gateway_ready", return_value=False):
+            status = integrations.service_status()
+        self.assertTrue(status["routes"])
+        self.assertEqual(status["status"]["routes"], "configured_call_unverified")
+        self.assertFalse(status["maps"])
 
     def test_partial_destination_is_rejected(self):
         response = self.client.post("/api/reports", json={
