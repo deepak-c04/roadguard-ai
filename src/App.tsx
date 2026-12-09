@@ -99,15 +99,23 @@ function App() {
             script.id = 'roadguard-google-maps-demo'
             script.async = true
             script.defer = true
-            script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(GOOGLE_MAPS_DEMO_KEY)}&v=weekly&loading=async`
+            script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(GOOGLE_MAPS_DEMO_KEY)}&v=weekly&loading=async&callback=__roadguardGoogleMapsReady`
           }
-          script.addEventListener('load', () => resolve(), { once: true })
-          script.addEventListener('error', () => { script?.remove(); reject(new Error('Google Maps JavaScript API failed to load')) }, { once: true })
+          ;(window as any).__roadguardGoogleMapsReady = () => {
+            delete (window as any).__roadguardGoogleMapsReady
+            resolve()
+          }
+          script.addEventListener('error', () => {
+            delete (window as any).__roadguardGoogleMapsReady
+            script?.remove()
+            reject(new Error('Google Maps JavaScript API failed to load'))
+          }, { once: true })
           if (created) document.head.appendChild(script)
         })
         maps = (window as any).google?.maps
       }
-      if (cancelled || !mapCanvasRef.current || !maps?.Map || !maps?.Marker) return
+      if (cancelled || !mapCanvasRef.current) return
+      if (!maps?.Map || !maps?.Marker) throw new Error('Google Maps JavaScript API loaded without its map libraries')
       const center = { lat: selected.lat!, lng: selected.lng! }
       if (!googleMapRef.current) {
         googleMapRef.current = new maps.Map(mapCanvasRef.current, {
