@@ -55,6 +55,18 @@ class ServerlessAdapterTests(unittest.TestCase):
         self.assertIn("firebase-admin", root_requirements.read_text(encoding="utf-8").lower())
         self.assertIn("firebase-admin", local_requirements.read_text(encoding="utf-8").lower())
 
+    def test_hosted_status_does_not_claim_gemini_when_key_is_unused_by_runtime(self):
+        with patch.dict(os.environ, {"VERCEL": "1"}), patch.object(integrations, "GEMINI_KEY", "configured-but-not-loaded"):
+            status = integrations.service_status()
+        self.assertFalse(status["gemini"])
+        self.assertEqual(status["status"]["gemini"], "not_available_in_hosted_runtime")
+
+    def test_local_status_exposes_gemini_when_configured(self):
+        with patch.dict(os.environ, {}, clear=True), patch.object(integrations, "GEMINI_KEY", "local-key-present"):
+            status = integrations.service_status()
+        self.assertTrue(status["gemini"])
+        self.assertEqual(status["status"]["gemini"], "configured")
+
     def test_neon_migration_is_repeatable_and_uses_idempotent_ddl(self):
         migration = store.MIGRATION.read_text(encoding="utf-8")
         statements = [item.strip() for item in migration.split(";") if item.strip()]

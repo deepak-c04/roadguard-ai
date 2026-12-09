@@ -68,15 +68,17 @@ def init_firebase() -> None:
 
 def service_status(*, oidc_token: str | None = None) -> dict[str, Any]:
     gateway = ai_gateway_ready(oidc_token=oidc_token)
+    hosted = bool(os.getenv("VERCEL"))
+    gemini_available = bool(GEMINI_KEY) and not hosted
     return {
-        "gemini": bool(GEMINI_KEY),
+        "gemini": gemini_available,
         "vercel_ai_gateway": gateway,
         "local_ollama": local_ollama_enabled(),
         "maps": bool(MAPS_KEY),
         "firebase": _firestore is not None,
         "firebase_auth_login": bool(FIREBASE_WEB_API_KEY and _firebase_app is not None),
         "status": {
-            "gemini": "configured" if GEMINI_KEY else "not_configured",
+            "gemini": "configured" if gemini_available else "not_available_in_hosted_runtime" if hosted and GEMINI_KEY else "not_configured",
             "vercel_ai_gateway": "ready_synthetic_demo_only" if gateway else "not_configured_or_not_confirmed",
             "local_ollama": "enabled_local_only_call_unverified" if local_ollama_enabled() else "not_enabled",
             "maps": "configured" if MAPS_KEY else "not_configured",
