@@ -205,7 +205,8 @@ async def static_map(request: Request, lat: float = Query(ge=-90, le=90), lng: f
     return Response(content=image, media_type=content_type, headers={"Cache-Control": "private, max-age=300", "X-RoadGuard-Map-Source": "Google Maps Static API"})
 
 
-async def _create_report(payload: PublicReport, *, simulation: bool = False, gateway_token: str | None = None) -> dict[str, Any]:
+async def _create_report(payload: PublicReport, *, simulation: bool = False, deterministic_simulation: bool = False,
+                         gateway_token: str | None = None) -> dict[str, Any]:
     fingerprint = report_revision(payload.model_dump())
     evidence_ref = f"report:{fingerprint[:16]}"
     incident_id = "RG-" + uuid4().hex[:7].upper()
@@ -253,7 +254,8 @@ async def _create_report(payload: PublicReport, *, simulation: bool = False, gat
                     return duplicate
         store.save(incident)
     if simulation:
-        incident = await agents.run_workflow(incident, simulation=True, gateway_token=gateway_token)
+        incident = await agents.run_workflow(incident, simulation=True, deterministic_simulation=deterministic_simulation,
+                                             gateway_token=gateway_token)
     else:
         incident = await agents.run_workflow(incident, simulation=False)
     store.save(incident)
@@ -281,6 +283,15 @@ async def run_demo(request: Request) -> dict[str, Any]:
     payload = PublicReport(**integrations.SYNTHETIC_DEMO_REPORT)
     incident = await _create_report(payload, simulation=True, gateway_token=request.headers.get("x-vercel-oidc-token"))
     return {"incident": incident, "notice": "Synthetic simulation. No official alert was published."}
+
+
+@app.post("/api/demo/simulate", status_code=201)
+async def simulate_demo(request: Request) -> dict[str, Any]:
+    _consume_quota(request, "demo_simulation", limit=20, window_seconds=86400, burst_limit=3)
+    payload = PublicReport(**integrations.SYNTHETIC_DEMO_REPORT)
+    incident = await _create_report(payload, simulation=True, deterministic_simulation=True)
+    return {"incident": incident,
+            "notice": "Scripted synthetic simulation only. No hosted AI, Routes, live traffic, or alert dispatch was called."}
 
 
 @app.post("/api/incidents/{incident_id}/verify")

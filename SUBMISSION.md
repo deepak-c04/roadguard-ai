@@ -14,6 +14,17 @@
 
 ## Validation
 
+### Hosted workflow recovery
+
+The production Gateway test failed closed at the first specialist. The hosted primary action now runs a separately named scripted synthetic simulation so the hosted walkthrough remains usable without pretending that model inference works. It creates the fixed sample incident and renders all six specialist handoffs as `simulated`; the agent adapters and Routes are never consulted, no dispatch is attempted, and police verification/alert approval gates remain in force. Public report intake still returns 403. This is an orchestration/UI demonstration, not live AI, traffic, or routing.
+
+- `.venv/bin/python -m unittest discover -s backend/tests -v` — **68 tests passed** (22 workflow, 21 serverless adapter, 18 adversarial/race, 7 local Ollama adapter).
+- `npm run build` — passed (TypeScript plus Vite production bundle).
+- `node scripts/hosted-mode-smoke.mjs` with `.venv/bin/python scripts/hosted-mode-smoke-server.py` — passed against local-only in-memory adapters. The browser verified all nine cards, disabled report action and API 403, the scripted six-agent trace, no route/dispatch, recorded demo resolution, 1440 px and 390 px layouts, zero page errors, and zero external origins.
+- `npm run smoke:ui-controls` — passed: blocked review stays disabled, help and mobile navigation work, synthetic approval records `published=false`, zero page errors and external requests.
+- `node scripts/accessibility-smoke.mjs` with the local hosted mock server — passed at 1440 px and 390 px, including keyboard-only menu open/Escape focus return, incident selection, review and resolve controls, at least 4.5:1 measured contrast on six checked text/control selectors, no horizontal overflow, zero page errors, and zero external requests. This focused check is not a WCAG conformance audit.
+- `node --check scripts/hosted-mode-smoke.mjs`, `node --check scripts/accessibility-smoke.mjs`, `.venv/bin/python -m compileall -q backend`, and `git diff --check` — passed.
+
 - Tested source commit: `4ee19cf82ce0062d92fdb6661dec3167f0966316` on `feat/vercel-neon-free-adapter`.
 - `.venv/bin/python -m unittest discover -s backend/tests -p 'test_*.py'` — 67 tests passed (22 workflow + 20 serverless-adapter + 18 adversarial/race + 7 local Ollama adapter tests). New regressions confirm Firebase Admin is in the Vercel dependency set while Google ADK stays out, and Gemini is not reported as available in the hosted runtime even if its secret variable exists.
 - `npm run build` — passed; TypeScript and Vite 8.4.1 produced the client bundle.

@@ -94,7 +94,7 @@ const recordsResponse = page.waitForResponse(response => response.url().endsWith
 await featureCards.filter({ has: page.getByText('Incident records / API', { exact: true }) }).getByRole('button').click()
 if ((await recordsResponse).status() !== 200) throw new Error('Incident records refresh did not reach the local smoke API')
 const privacyText = await privacy.innerText()
-if (!privacyText.includes('synthetic-demo only') || !privacyText.includes('logs prompts and outputs')) throw new Error('Hosted privacy disclosure missing')
+if (!privacyText.includes('scripted simulation') || !privacyText.includes('logs prompts and outputs')) throw new Error('Hosted AI/simulation disclosure missing')
 const reportButton = page.getByRole('button', { name: /Report intake disabled/ }).first()
 if (!(await reportButton.isDisabled())) throw new Error('Hosted report button is not disabled')
 await page.getByRole('button', { name: 'Report Accident' }).click()
@@ -109,7 +109,7 @@ const reportResponse = await page.evaluate(async () => {
 })
 if (reportResponse.status !== 403) throw new Error(`Hosted report endpoint returned ${reportResponse.status}, expected 403`)
 
-await page.getByRole('button', { name: /Run demo flow/ }).click()
+await page.getByRole('button', { name: /Run scripted simulation/ }).click()
 await page.getByText('Two-vehicle collision', { exact: true }).first().waitFor({ timeout: 10000 })
 await page.getByText('DEMO SIMULATION', { exact: true }).waitFor({ state: 'visible' })
 const specialistNames = [
@@ -119,6 +119,7 @@ const specialistNames = [
 const trace = await page.locator('.timeline-step').evaluateAll(nodes => nodes.map(node => ({
   agent: node.querySelector('.step-top b')?.textContent?.trim() ?? '',
   kind: node.querySelector('.step-kind')?.textContent?.trim() ?? '',
+  state: node.querySelector('.step-icon')?.className ?? '',
   text: node.innerText,
 })))
 const specialistSteps = trace.filter(step => step.kind === 'specialist handoff')
@@ -126,7 +127,8 @@ for (const name of specialistNames) {
   if (!specialistSteps.some(step => step.agent === name)) throw new Error(`Missing specialist in trace: ${name}`)
 }
 if (specialistSteps.length !== 6) throw new Error(`Expected six handoffs, saw ${specialistSteps.length}`)
-if (!specialistSteps.every(step => step.text.includes('Local deterministic AI adapter mock'))) throw new Error('AI mock was not clearly labeled in the trace')
+if (!specialistSteps.every(step => step.text.includes('Scripted synthetic simulation only') && step.state.includes('simulated'))) throw new Error('Scripted specialist steps were not clearly labeled')
+if (deniedExternalOrigins.length) throw new Error(`Scripted hosted simulation made external requests: ${deniedExternalOrigins.join(', ')}`)
 const persistenceTrace = trace.find(step => step.kind.startsWith('tool call · persist'))
 if (!persistenceTrace?.text.includes('Local in-memory persistence mock')) throw new Error('Database mock was not clearly labeled')
 const pinConfirmation = page.getByLabel('Confirm reported map pin')

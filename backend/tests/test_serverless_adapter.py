@@ -61,6 +61,38 @@ class ServerlessAdapterTests(unittest.TestCase):
         self.assertFalse(status["gemini"])
         self.assertEqual(status["status"]["gemini"], "not_available_in_hosted_runtime")
 
+    def test_scripted_hosted_demo_runs_without_ai_routes_or_dispatch(self):
+        request = Request({"type": "http", "method": "POST", "path": "/api/demo/simulate", "headers": [],
+                           "client": ("127.0.0.1", 1234), "server": ("test", 80), "scheme": "https", "query_string": b""})
+        saved = {}
+        with patch.dict(os.environ, {"VERCEL": "1", "ROADGUARD_AI_GATEWAY_FREE_ROUTE_CONFIRMED": "true"}, clear=True), \
+             patch("backend.agents.integrations.ai_gateway_ready", side_effect=AssertionError("AI readiness must not be queried")), \
+             patch("backend.agents.integrations.local_ollama_enabled", side_effect=AssertionError("Ollama must not be queried")), \
+             patch("backend.agents._gateway_specialist", new_callable=AsyncMock) as gateway, \
+             patch("backend.agents._ollama_specialist", new_callable=AsyncMock) as ollama, \
+             patch("backend.agents._adk_specialist", new_callable=AsyncMock) as adk, \
+             patch("backend.agents.integrations.compute_routes", new_callable=AsyncMock) as routes, \
+             patch("backend.main.integrations.persist_firestore", return_value="not_configured"), \
+             patch("backend.main.store.consume_quota", return_value=True), \
+             patch.object(store, "save", side_effect=lambda incident: saved.__setitem__(incident["id"], dict(incident))), \
+             patch.object(store, "get", side_effect=lambda incident_id: saved.get(incident_id)), \
+             patch.object(store, "all_incidents", return_value=[]):
+            result = asyncio.run(api.simulate_demo(request))
+
+        incident = result["incident"]
+        handoffs = [step for step in incident["trace"] if step["kind"] == "specialist handoff"]
+        self.assertEqual(incident["mode"], "synthetic_simulation")
+        self.assertEqual(len(handoffs), 6)
+        self.assertTrue(all(step["state"] == "simulated" for step in handoffs))
+        self.assertEqual(incident["routes"], [])
+        self.assertFalse(any(json.loads(step["output"]).get("published") is True for step in handoffs))
+        self.assertIn("no model inference", " ".join(step["observation"].lower() for step in handoffs))
+        self.assertTrue(any(step["kind"].startswith("review loop") and step["state"] == "blocked" for step in incident["trace"]))
+        gateway.assert_not_awaited()
+        ollama.assert_not_awaited()
+        adk.assert_not_awaited()
+        routes.assert_not_awaited()
+
     def test_local_status_exposes_gemini_when_configured(self):
         with patch.dict(os.environ, {}, clear=True), patch.object(integrations, "GEMINI_KEY", "local-key-present"):
             status = integrations.service_status()

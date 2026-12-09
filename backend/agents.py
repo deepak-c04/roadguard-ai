@@ -96,12 +96,13 @@ def _stored_report_revision_matches(incident: dict[str, Any]) -> bool:
                               and report_revision(stored) == incident.get("report_fingerprint"))
 
 
-async def run_workflow(incident: dict[str, Any], *, simulation: bool = False, gateway_token: str | None = None) -> dict[str, Any]:
+async def run_workflow(incident: dict[str, Any], *, simulation: bool = False, deterministic_simulation: bool = False,
+                       gateway_token: str | None = None) -> dict[str, Any]:
     trace: list[dict[str, Any]] = []
     findings: dict[str, Any] = {}
     routes: list[dict[str, Any]] = []
-    live_gateway = simulation and integrations.ai_gateway_ready(oidc_token=gateway_token)
-    local_ollama_requested = simulation and integrations.local_ollama_enabled()
+    live_gateway = simulation and not deterministic_simulation and integrations.ai_gateway_ready(oidc_token=gateway_token)
+    local_ollama_requested = simulation and not deterministic_simulation and integrations.local_ollama_enabled()
     local_ollama_fixture_matches = integrations.is_builtin_synthetic_demo(incident)
     live_ollama = local_ollama_requested and local_ollama_fixture_matches
     gateway_failed = False
@@ -158,7 +159,11 @@ async def run_workflow(incident: dict[str, Any], *, simulation: bool = False, ga
         start = time.monotonic()
         ollama_call_attempted = False
         try:
-            if live_gateway and gateway_failed:
+            if deterministic_simulation:
+                output = _demo_output(index, incident, verified)
+                observation = "Scripted synthetic simulation only; no model inference, live traffic, Routes request, or alert dispatch was called."
+                state = "simulated"
+            elif live_gateway and gateway_failed:
                 output = {"status": "unavailable", "reason": "Pinned NVIDIA Free route failed; remaining model calls were stopped without fallback"}
                 observation = "The first Gateway request failed. No alternate provider/model or further request was attempted."
                 state = "blocked"
@@ -314,7 +319,8 @@ async def run_workflow(incident: dict[str, Any], *, simulation: bool = False, ga
     incident["alert_state"] = "pending" if simulation else "draft"
     live_agent_success = any(x["kind"] == "specialist handoff" and x["state"] == "done" for x in trace)
     if simulation:
-        incident["mode"] = ("local_ai_synthetic_demo" if live_ollama and live_agent_success else
+        incident["mode"] = ("synthetic_simulation" if deterministic_simulation else
+                             "local_ai_synthetic_demo" if live_ollama and live_agent_success else
                              "local_ollama_failed" if ollama_failed else
                              "local_ollama_blocked" if local_ollama_requested else
                              "live_ai_synthetic_demo" if live_gateway and live_agent_success else "synthetic_demo")

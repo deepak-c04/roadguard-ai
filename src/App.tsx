@@ -186,7 +186,17 @@ function App() {
   const signOut = () => { setAuthToken(''); setAuthExpiresAt(0); setConfirmReportedPin(false); notify('Operator session cleared from this page.') }
   const runDemo = async () => {
     setBusy(true); setError('')
-    try { const result = await post('/api/demo/run', {}); await load(); setSelectedId(result.incident.id); notify('Synthetic incident workflow completed. No external alert was sent.') }
+    try {
+      const hosted = Boolean(health?.hosted)
+      const result = await post(hosted ? '/api/demo/simulate' : '/api/demo/run', {})
+      await load(); setSelectedId(result.incident.id)
+      if (hosted) notify('Scripted synthetic simulation completed. AI, Routes, and alert dispatch were not called.')
+      else {
+        const failure = result.incident.trace?.find((step: Trace) => step.kind === 'specialist handoff' && step.state === 'blocked' && /failed \(/i.test(step.observation))
+        if (failure) setError(`Demo stopped safely: ${failure.observation}`)
+        else notify('Synthetic incident workflow completed. No external alert was sent.')
+      }
+    }
     catch (e) { setError(e instanceof Error ? e.message : 'Demo workflow failed') }
     finally { setBusy(false) }
   }
@@ -256,6 +266,7 @@ function App() {
   const approvalRecorded = selected?.alert_state === 'approved_simulated'
   const approvalTerminal = selected?.status === 'rejected' || selected?.status === 'resolved'
   const latestDemo = incidents.find(item => item.source === 'synthetic_demo')
+  const latestScriptedSimulation = latestDemo?.mode === 'synthetic_simulation'
   const latestDemoFailure = latestDemo?.trace?.find(step => step.kind === 'specialist handoff' && step.state === 'blocked' && /failed \(/i.test(step.observation))
   const latestOllamaSuccess = latestDemo?.mode === 'local_ai_synthetic_demo'
   const latestOllamaFailure = latestDemo?.mode === 'local_ollama_failed' || latestDemo?.mode === 'local_ollama_blocked'
@@ -270,8 +281,10 @@ function App() {
     ? '1 local inference · 5 rule-based follow-ups'
     : latestOllamaFailure
       ? 'Local Ollama stopped · no fallback'
+      : latestScriptedSimulation
+        ? 'Scripted simulation · no AI request'
       : latestDemoFailure
-    ? 'Last request failed'
+    ? 'Hosted AI request failed'
     : health?.services?.vercel_ai_gateway
       ? 'Configured · call unverified'
       : health?.services?.local_ollama
@@ -288,7 +301,7 @@ function App() {
         : 'Waiting for confirmed pin and destination'
   const featureCards = [
     { title: 'Accident report intake', status: health?.hosted ? 'Disabled · synthetic only' : 'Available locally', kind: health?.hosted ? 'blocked' : 'available', detail: health?.hosted ? 'Hosted demo accepts only its built-in synthetic sample; public report intake is disabled.' : 'Open the local report form and use synthetic details.', action: health?.hosted ? 'Why disabled' : 'Open report form', onOpen: openReport },
-    { title: 'Six-agent analysis', status: gatewayStatus, kind: latestOllamaFailure || latestDemoFailure ? 'blocked' : latestOllamaSuccess ? 'available' : health?.services?.vercel_ai_gateway || health?.services?.local_ollama || health?.services?.gemini ? 'unverified' : 'simulated', detail: latestOllamaSuccess ? 'One real local qwen3.5:9b call analyzed the built-in sample; five rule-based follow-ups remained simulated. No Routes or alert dispatch ran.' : latestOllamaFailure ? 'Local inference failed or the fixture gate blocked it. No retry or remote fallback was used; see the trace.' : latestDemoFailure ? 'The first specialist failed; downstream agents stopped. See the trace for the recorded reason.' : health?.hosted && !health?.services?.vercel_ai_gateway ? 'Hosted AI route is unavailable or unconfirmed; no live inference is assumed. The hosted flow accepts only its built-in synthetic sample.' : health?.hosted ? 'Hosted calls are synthetic-only; a configured route is not proof of a successful response.' : health?.services?.local_ollama ? 'Ollama is enabled on loopback only; one call will be attempted only for the built-in synthetic fixture. No remote fallback is used.' : health?.services?.gemini ? 'Gemini is configured but no successful response is confirmed yet.' : 'Without Gemini or local Ollama, the local demo uses labeled simulation output.', action: 'Open execution trace', onOpen: () => scrollTo('police-dashboard') },
+    { title: 'Six-agent analysis', status: gatewayStatus, kind: latestOllamaFailure || latestDemoFailure && !latestScriptedSimulation ? 'blocked' : latestOllamaSuccess ? 'available' : latestScriptedSimulation ? 'simulated' : health?.services?.vercel_ai_gateway || health?.services?.local_ollama || health?.services?.gemini ? 'unverified' : 'simulated', detail: latestOllamaSuccess ? 'One real local qwen3.5:9b call analyzed the built-in sample; five rule-based follow-ups remained simulated. No Routes or alert dispatch ran.' : latestOllamaFailure ? 'Local inference failed or the fixture gate blocked it. No retry or remote fallback was used; see the trace.' : latestScriptedSimulation ? 'The hosted button runs six scripted synthetic steps. It makes no AI request; the previous hosted AI attempt failed.' : latestDemoFailure ? 'The first specialist failed; downstream agents stopped. See the trace for the recorded reason.' : health?.hosted && !health?.services?.vercel_ai_gateway ? 'Hosted AI route is unavailable or unconfirmed; no live inference is assumed. Use the scripted synthetic walkthrough.' : health?.hosted ? 'Hosted AI is not confirmed. The hosted button runs a scripted simulation without making a model request.' : health?.services?.local_ollama ? 'Ollama is enabled on loopback only; one call will be attempted only for the built-in synthetic fixture. No remote fallback is used.' : health?.services?.gemini ? 'Gemini is configured but no successful response is confirmed yet.' : 'Without Gemini or local Ollama, the local demo uses labeled simulation output.', action: 'Open execution trace', onOpen: () => scrollTo('police-dashboard') },
     { title: 'Police verify / reject', status: health?.services?.firebase_auth_login ? 'Sign-in configured · unverified' : 'Unavailable · Firebase missing', kind: health?.services?.firebase_auth_login ? 'unverified' : 'blocked', detail: 'Protected actions require an authorized traffic-police Firebase account and a selected incident.', action: selected ? 'Open police controls' : 'Select an incident', onOpen: () => scrollTo('police-dashboard') },
     { title: 'Traffic map', status: mapImageLoaded ? 'Google Maps loaded · traffic not live' : mapImageError ? 'Schematic fallback active' : (GOOGLE_MAPS_DEMO_KEY || health?.services?.maps) ? 'Configured · loading' : 'Schematic · not live', kind: mapImageLoaded ? 'available' : 'simulated', detail: mapImageLoaded ? 'Google map imagery loaded. This prototype has no live traffic feed.' : 'The drawn map is a schematic; it is not Google imagery or live traffic.', action: 'Open map view', onOpen: () => scrollTo('incident-map') },
     { title: 'Alternative routes', status: routeStatus, kind: selected?.routes?.length ? 'available' : 'blocked', detail: 'Routes appear only after police verification, pin confirmation, a destination, and a successful Google Routes response.', action: 'Open route status', onOpen: () => scrollTo('incident-map') },
@@ -320,9 +333,9 @@ function App() {
     {menuOpen && <button className="mobile-scrim" aria-label="Close menu" tabIndex={-1} onClick={closeMenu} />}
     <main className="main-content">
       <header className="topbar"><div className="crumb"><button ref={menuButtonRef} className="icon-btn menu-toggle" aria-label="Open navigation menu" aria-expanded={menuOpen} aria-controls="operator-navigation" onClick={openMenu}><Menu size={19}/></button><span>Operations</span><span className="slash">/</span><b>{health?.hosted ? 'Synthetic demo' : 'Local overview'}</b></div><div className="top-actions"><div className="system-status"><span className="pulse-dot"/> {health?.hosted ? 'HOSTED DEMO · STATUS ONLY' : health?.mode === 'live_credentials_configured' ? 'SERVICES CONFIGURED' : 'DEMO MODE · API ONLINE'}</div><button className="icon-btn notifications" onClick={() => notify('No new notifications')} aria-label="Notifications"><Bell size={18}/><i/></button><div className="top-avatar">OP</div></div></header>
-      <section className="page-heading" id="overview"><div><div className="eyebrow"><span className="live-indicator"/> {overviewServiceLabel} <span className="sep">·</span> SYNTHETIC DATA</div><h1>Incident command</h1><p>Coordinate response with verified information and human oversight.</p></div><div className="heading-actions"><button className="btn btn-secondary" disabled={health?.hosted} onClick={openReport}><FileText size={16}/> {health?.hosted ? 'Report intake disabled' : 'Report Accident'}</button><button className="btn btn-primary" disabled={busy} onClick={runDemo}><RefreshCw size={15} className={busy ? 'spin' : ''}/> {busy ? 'Running workflow…' : 'Run demo flow'}</button></div></section>
+      <section className="page-heading" id="overview"><div><div className="eyebrow"><span className="live-indicator"/> {overviewServiceLabel} <span className="sep">·</span> SYNTHETIC DATA</div><h1>Incident command</h1><p>Coordinate response with verified information and human oversight.</p></div><div className="heading-actions"><button className="btn btn-secondary" disabled={health?.hosted} onClick={openReport}><FileText size={16}/> {health?.hosted ? 'Report intake disabled' : 'Report Accident'}</button><button className="btn btn-primary" disabled={busy} onClick={runDemo}><RefreshCw size={15} className={busy ? 'spin' : ''}/> {busy ? 'Running workflow…' : health?.hosted ? 'Run scripted simulation' : 'Run demo flow'}</button></div></section>
       <div className="notice-bar"><div className="notice-icon"><Shield size={16}/></div><div><b>Safety controls active</b><span>Every official alert requires authorized human approval. Demo channels are simulated.</span></div><span className="notice-state">ENFORCED</span></div>
-      {health?.hosted && <div className="demo-warning hosted-demo-notice"><AlertTriangle size={16}/><span><b>Hosted AI is synthetic-demo only.</b> The NVIDIA Free endpoint logs prompts and outputs and is not for sensitive or production use. Only the built-in sample may be sent; real report intake is disabled.</span></div>}
+      {health?.hosted && <div className="demo-warning hosted-demo-notice"><AlertTriangle size={16}/><span><b>Hosted walkthrough is a scripted simulation.</b> It makes no AI, Routes, or alert-dispatch call. A prior hosted AI request failed; the NVIDIA Free route logs prompts and outputs and is not for sensitive or production use. Real report intake remains disabled.</span></div>}
       {error && <div className="error-banner"><AlertTriangle size={17}/><span>{error}</span><button onClick={() => setError('')}><X size={16}/></button></div>}
       {!health && <div className="error-banner"><Activity size={17}/><span>Connecting to the RoadGuard API… Use “Run demo flow” once the backend is started.</span></div>}
       <section className="panel feature-panel" id="feature-availability" aria-labelledby="feature-availability-title">

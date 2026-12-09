@@ -105,12 +105,12 @@ async function runFlow(width) {
   }
 
   for (let run = 0; run < 2; run++) {
-    const demo = page.getByRole('button', { name: /Run demo flow/ })
+    const demo = page.getByRole('button', { name: /Run (demo flow|scripted simulation)/ })
     await tabUntil(page, demo)
     const focus = await assertVisibleFocus(page, '.btn-primary', `Run demo at ${width}px`)
     const focusBoundary = await assertFocusContainer(page, '.heading-actions', `Primary action at ${width}px`)
     console.log(`Starting demo ${run+1} ${width}px`)
-    const response = page.waitForResponse(item => item.url().endsWith('/api/demo/run') && item.request().method() === 'POST')
+    const response = page.waitForResponse(item => /\/api\/demo\/(run|simulate)$/.test(new URL(item.url()).pathname) && item.request().method() === 'POST')
     await page.keyboard.press('Enter')
     await response
     console.log(`Demo response received ${run+1} ${width}px`)
