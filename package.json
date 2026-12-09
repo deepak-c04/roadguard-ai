@@ -8,7 +8,8 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview --host 0.0.0.0",
     "smoke:judge": "node scripts/local-judge-smoke.mjs",
-    "smoke:ui-controls": "node scripts/ui-controls-smoke.mjs"
+    "smoke:ui-controls": "node scripts/ui-controls-smoke.mjs",
+    "smoke:maps-demo": "node scripts/maps-demo-smoke.mjs"
   },
   "dependencies": {
     "@tailwindcss/vite": "latest",

@@ -12,6 +12,8 @@ type RouteOption = { duration?: string; distance_meters?: number; description?: 
 type Incident = { id: string; title: string; location: string; description: string; severity: string; status: string; source?: string; created_at: string; lat?: number; lng?: number; trace: Trace[]; routes?: RouteOption[]; alert_state?: string; mode?: string; verification?: string }
 type Health = { mode: string; hosted?: boolean; hosted_ai_policy?: string; services: Record<string, boolean>; status: Record<string, string> }
 const API = import.meta.env.VITE_API_BASE ?? (import.meta.env.DEV ? 'http://localhost:8000' : '')
+// Google Maps Demo Keys are browser-visible and strictly for no-billing prototypes.
+const GOOGLE_MAPS_DEMO_KEY = import.meta.env.VITE_GOOGLE_MAPS_DEMO_KEY?.trim() ?? ''
 
 const agentMeta = [
   ['01', 'Accident Report Analyzer', 'Extracts event facts from a public report'],
@@ -54,6 +56,9 @@ function App() {
   const [mapImageError, setMapImageError] = useState(false)
   const [mapImageLoaded, setMapImageLoaded] = useState(false)
   const menuButtonRef = useRef<HTMLButtonElement>(null)
+  const mapCanvasRef = useRef<HTMLDivElement>(null)
+  const googleMapRef = useRef<any>(null)
+  const googleMarkerRef = useRef<any>(null)
 
   const load = async () => {
     try {
@@ -80,6 +85,49 @@ function App() {
 
   const selected = incidents.find(item => item.id === selectedId) || incidents[0]
   useEffect(() => { setMapImageError(false); setMapImageLoaded(false) }, [selectedId])
+  useEffect(() => {
+    if (!GOOGLE_MAPS_DEMO_KEY || !selected || typeof selected.lat !== 'number' || typeof selected.lng !== 'number') return
+    let cancelled = false
+    const initializeMap = async () => {
+      let maps = (window as any).google?.maps
+      if (!maps?.Map) {
+        await new Promise<void>((resolve, reject) => {
+          let script = document.getElementById('roadguard-google-maps-demo') as HTMLScriptElement | null
+          const created = !script
+          if (!script) {
+            script = document.createElement('script')
+            script.id = 'roadguard-google-maps-demo'
+            script.async = true
+            script.defer = true
+            script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(GOOGLE_MAPS_DEMO_KEY)}&v=weekly&loading=async`
+          }
+          script.addEventListener('load', () => resolve(), { once: true })
+          script.addEventListener('error', () => { script?.remove(); reject(new Error('Google Maps JavaScript API failed to load')) }, { once: true })
+          if (created) document.head.appendChild(script)
+        })
+        maps = (window as any).google?.maps
+      }
+      if (cancelled || !mapCanvasRef.current || !maps?.Map || !maps?.Marker) return
+      const center = { lat: selected.lat!, lng: selected.lng! }
+      if (!googleMapRef.current) {
+        googleMapRef.current = new maps.Map(mapCanvasRef.current, {
+          center, zoom: 15, mapTypeControl: false, streetViewControl: false,
+          fullscreenControl: false, clickableIcons: false,
+        })
+      } else {
+        googleMapRef.current.setCenter(center)
+      }
+      googleMarkerRef.current?.setMap(null)
+      googleMarkerRef.current = new maps.Marker({
+        map: googleMapRef.current, position: center,
+        title: `${selected.verification === 'verified' ? 'Verified incident' : 'Unverified report'}: ${selected.location}`,
+      })
+      setMapImageLoaded(true)
+      setMapImageError(false)
+    }
+    void initializeMap().catch(() => { if (!cancelled) { setMapImageError(true); setMapImageLoaded(false) } })
+    return () => { cancelled = true }
+  }, [selectedId, selected?.lat, selected?.lng, selected?.location, selected?.verification])
   useEffect(() => { setConfirmReportedPin(false) }, [selectedId])
   useEffect(() => {
     if (!authExpiresAt) return
@@ -234,7 +282,7 @@ function App() {
     { title: 'Accident report intake', status: health?.hosted ? 'Disabled · synthetic only' : 'Available locally', kind: health?.hosted ? 'blocked' : 'available', detail: health?.hosted ? 'Hosted demo accepts only its built-in synthetic sample; public report intake is disabled.' : 'Open the local report form and use synthetic details.', action: health?.hosted ? 'Why disabled' : 'Open report form', onOpen: openReport },
     { title: 'Six-agent analysis', status: gatewayStatus, kind: latestOllamaFailure || latestDemoFailure ? 'blocked' : latestOllamaSuccess ? 'available' : health?.services?.vercel_ai_gateway || health?.services?.local_ollama || health?.services?.gemini ? 'unverified' : 'simulated', detail: latestOllamaSuccess ? 'One real local qwen3.5:9b call analyzed the built-in sample; five rule-based follow-ups remained simulated. No Routes or alert dispatch ran.' : latestOllamaFailure ? 'Local inference failed or the fixture gate blocked it. No retry or remote fallback was used; see the trace.' : latestDemoFailure ? 'The first specialist failed; downstream agents stopped. See the trace for the recorded reason.' : health?.hosted && !health?.services?.vercel_ai_gateway ? 'Hosted AI route is unavailable or unconfirmed; no live inference is assumed. The hosted flow accepts only its built-in synthetic sample.' : health?.hosted ? 'Hosted calls are synthetic-only; a configured route is not proof of a successful response.' : health?.services?.local_ollama ? 'Ollama is enabled on loopback only; one call will be attempted only for the built-in synthetic fixture. No remote fallback is used.' : health?.services?.gemini ? 'Gemini is configured but no successful response is confirmed yet.' : 'Without Gemini or local Ollama, the local demo uses labeled simulation output.', action: 'Open execution trace', onOpen: () => scrollTo('police-dashboard') },
     { title: 'Police verify / reject', status: health?.services?.firebase_auth_login ? 'Sign-in configured · unverified' : 'Unavailable · Firebase missing', kind: health?.services?.firebase_auth_login ? 'unverified' : 'blocked', detail: 'Protected actions require an authorized traffic-police Firebase account and a selected incident.', action: selected ? 'Open police controls' : 'Select an incident', onOpen: () => scrollTo('police-dashboard') },
-    { title: 'Traffic map', status: mapImageLoaded ? 'Google Maps loaded' : mapImageError ? 'Schematic fallback active' : health?.services?.maps ? 'Configured · loading' : 'Schematic · not live', kind: mapImageLoaded ? 'available' : 'simulated', detail: mapImageLoaded ? 'A server-rendered Google Maps image loaded.' : 'The drawn map is a schematic; it is not Google imagery or live traffic.', action: 'Open map view', onOpen: () => scrollTo('incident-map') },
+    { title: 'Traffic map', status: mapImageLoaded ? 'Google Maps loaded · traffic not live' : mapImageError ? 'Schematic fallback active' : (GOOGLE_MAPS_DEMO_KEY || health?.services?.maps) ? 'Configured · loading' : 'Schematic · not live', kind: mapImageLoaded ? 'available' : 'simulated', detail: mapImageLoaded ? 'Google map imagery loaded. This prototype has no live traffic feed.' : 'The drawn map is a schematic; it is not Google imagery or live traffic.', action: 'Open map view', onOpen: () => scrollTo('incident-map') },
     { title: 'Alternative routes', status: routeStatus, kind: selected?.routes?.length ? 'available' : 'blocked', detail: 'Routes appear only after police verification, pin confirmation, a destination, and a successful Google Routes response.', action: 'Open route status', onOpen: () => scrollTo('incident-map') },
     { title: 'Alert channels', status: '4 previews · no dispatch', kind: 'simulated', detail: 'Hoardings, radio, mobile, and speakers are previews. Speaker playback is local browser speech only.', action: 'Open alert previews', onOpen: () => scrollTo('alert-approvals') },
     { title: 'Incident resolution', status: selected?.status === 'resolved' ? 'Selected incident resolved' : selected?.source === 'synthetic_demo' ? 'Available for demo incidents' : authToken ? 'Officer session active' : 'Requires police sign-in', kind: selected?.status === 'resolved' || selected?.source === 'synthetic_demo' || authToken ? 'available' : 'blocked', detail: 'Demo resolution updates the synthetic incident. Public incidents require an authorized traffic-police account.', action: 'Open selected incident', onOpen: () => scrollTo('police-dashboard') },
@@ -289,8 +337,8 @@ function App() {
           {incidents.length ? <div className="incident-list">{incidents.slice(0, 4).map(item => <button key={item.id} className={`incident-row ${selected?.id === item.id ? 'selected' : ''}`} onClick={() => setSelectedId(item.id)}>
             <div className={`incident-type ${item.severity.toLowerCase()}`}><CarIcon/></div><div className="incident-copy"><div className="incident-name">{item.title}<span className={`priority ${item.severity.toLowerCase()}`}>{item.severity}</span></div><div className="incident-location"><MapPin size={12}/>{item.location}</div></div><div className="incident-time">{timeLabel(item.created_at)}<span className={`status-badge ${item.status}`}>{item.status.replaceAll('_', ' ')}</span></div><ArrowRight size={15} className="row-arrow"/>
           </button>)}</div> : <div className="empty-state"><div className="empty-icon"><Siren size={20}/></div><b>No incidents in queue</b><span>Run the synthetic demo flow or submit a public report.</span><button className="btn btn-secondary" onClick={runDemo}>Create demo incident</button></div>}
-          <div className="map-card" id="incident-map"><div className="map-heading"><div><div className="map-title"><Crosshair size={15}/> Incident location</div><span>{selected?.location || 'Waiting for incident report'}</span></div><div className="schematic-tag">{mapImageLoaded ? 'GOOGLE MAPS · LOADED' : 'SCHEMATIC · NOT LIVE MAP'}</div></div>
-            <div className={`map-schematic ${mapImageLoaded ? 'live-map-mode' : ''}`}>{health?.services?.maps && selected && !mapImageError && <img className="live-map-image" alt="Google Maps road map centered on the reported incident" onLoad={() => setMapImageLoaded(true)} onError={() => { setMapImageError(true); setMapImageLoaded(false) }} src={`${API}/api/map/static?lat=${selected.lat}&lng=${selected.lng}${selected.routes?.[0]?.polyline ? `&route=${encodeURIComponent(selected.routes[0].polyline)}` : ''}`} />}<div className="map-gridline grid-a"/><div className="map-gridline grid-b"/><div className="map-road road-one"/><div className="map-road road-two"/><div className="map-road road-three"/><div className="map-road road-four"/><div className="map-block block-a"/><div className="map-block block-b"/><div className="map-block block-c"/><div className="map-block block-d"/><div className="map-label label-one">HUSSAIN SAGAR</div><div className="map-label label-two">SECUNDERABAD</div><div className="map-label label-three">TANK BUND RD</div>{selected && <div className="incident-marker"><span/><i><Siren size={13}/></i></div>}<div className="map-water"><span>HUSSAIN SAGAR</span></div><div className="map-unavailable"><MapPin size={14}/>{mapImageLoaded ? 'Verified Google Maps response' : mapImageError ? 'Live map request unavailable · schematic shown' : health?.services?.maps ? 'Google Maps request pending' : 'Google Maps key not configured · schematic shown'}</div></div>
+          <div className="map-card" id="incident-map"><div className="map-heading"><div><div className="map-title"><Crosshair size={15}/> Incident location</div><span>{selected?.location || 'Waiting for incident report'}</span></div><div className="schematic-tag">{mapImageLoaded ? 'GOOGLE MAPS · TRAFFIC NOT LIVE' : 'SCHEMATIC · NOT LIVE MAP'}</div></div>
+            <div className={`map-schematic ${mapImageLoaded ? 'live-map-mode' : ''}`}>{GOOGLE_MAPS_DEMO_KEY && selected && <div ref={mapCanvasRef} className="google-map-canvas" aria-label="Google Maps base map with reported incident marker"/>}{!mapImageLoaded && health?.services?.maps && selected && !GOOGLE_MAPS_DEMO_KEY && !mapImageError && <img className="live-map-image" alt="Google Maps road map centered on the reported incident" onLoad={() => setMapImageLoaded(true)} onError={() => { setMapImageError(true); setMapImageLoaded(false) }} src={`${API}/api/map/static?lat=${selected.lat}&lng=${selected.lng}${selected.routes?.[0]?.polyline ? `&route=${encodeURIComponent(selected.routes[0].polyline)}` : ''}`} />}{!mapImageLoaded && <><div className="map-gridline grid-a"/><div className="map-gridline grid-b"/><div className="map-road road-one"/><div className="map-road road-two"/><div className="map-road road-three"/><div className="map-road road-four"/><div className="map-block block-a"/><div className="map-block block-b"/><div className="map-block block-c"/><div className="map-block block-d"/><div className="map-label label-one">HUSSAIN SAGAR</div><div className="map-label label-two">SECUNDERABAD</div><div className="map-label label-three">TANK BUND RD</div>{selected && <div className="incident-marker"><span/><i><Siren size={13}/></i></div>}<div className="map-water"><span>HUSSAIN SAGAR</span></div></>}<div className="map-unavailable"><MapPin size={14}/>{mapImageLoaded ? GOOGLE_MAPS_DEMO_KEY ? 'Google Maps base map loaded · no live traffic data' : 'Google Maps image loaded · no live traffic data' : mapImageError ? 'Live map request unavailable · schematic shown' : GOOGLE_MAPS_DEMO_KEY || health?.services?.maps ? 'Google Maps request pending' : 'Google Maps Demo key not configured · schematic shown'}</div></div>
             {selected?.routes?.length ? <div className="route-options" aria-label="Google Routes results"><div className="route-options-heading"><Route size={14}/> Google Routes results <span>LIVE RESPONSE</span></div>{selected.routes.map((route, index) => <div className="route-option" key={`${selected.id}-route-${index}`}><b>{index === 0 ? 'Recommended option' : `Alternative ${index}`}</b><span>{route.description || 'Google Routes option'}</span><small>{formatDistance(route.distance_meters)} · {formatDuration(route.duration)} · {route.source || 'Source unavailable'}</small></div>)}</div> : null}
           </div>
         </section>
