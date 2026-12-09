@@ -1,5 +1,5 @@
 # RoadGuard AI
-**Problem:** Accident reports are fragmented and unverified. **Solution:** Six evidence-tracing agents coordinate response, with police verification before routes and human approval before official alerts.
+RoadGuard turns incomplete accident reports into an evidence-traced response; authorized police verification gates routes, and a human must approve alerts.
 
 ## Problem statement
 
@@ -155,9 +155,9 @@ Exact duplicate detection uses normalized full-report equality within a 15-minut
 
 1. **0:00–0:25:** Open the local console. State that the incident and channel cards are synthetic/simulated.
 2. **0:25–1:15:** Click **Run demo flow**. Expand the timeline to show plan/input/output/observation, then scroll all six specialists. Point out the blocked route gate because the report has no authorized verification or confirmed pin.
-3. **1:15–1:55:** Show the Firebase-disabled verification panel and explicit **Confirm reported pin** checkbox. Click **Review & approve** on the synthetic case, then **Resolve**. The demo approval is recorded as simulated; nothing is sent.
+3. **1:15–1:55:** Show the sign-in configured/unverified verification panel and explicit **Confirm reported pin** checkbox. Explain that no officer account exists, so protected controls stay unavailable. Click **Review & approve** on the synthetic case, then **Resolve**. The demo approval is recorded as simulated; nothing is sent.
 4. **1:55–2:35:** Run `.venv/bin/python -m unittest backend.tests.test_adversarial_scenarios -v`; summarize the 18 passing hostile/race cases and their named blocked decision traces.
-5. **2:35–3:00:** Report the 63-test backend pass and successful production UI/API deployment. Explain that the first local attempt was stopped by a missing-fingerprint preflight defect before HTTP; the fix is covered by a mocked regression, then one local synthetic inference succeeded. Hosted inference still failed at its first handoff; no Routes request or alert publication followed the local run.
+5. **2:35–3:00:** Report the 65-test backend pass and successful production UI/API deployment. Explain that the first local attempt was stopped by a missing-fingerprint preflight defect before HTTP; the fix is covered by a mocked regression, then one local synthetic inference succeeded. Hosted inference still failed at its first handoff; no Routes request or alert publication followed the local run.
 
 **Evidence-backed differentiators:**
 
@@ -168,10 +168,10 @@ Exact duplicate detection uses normalized full-report equality within a 15-minut
 
 **Likely judge questions:**
 
-- *Is this connected to real traffic or alerts?* No. The UI/API is deployed, but there are no configured Google/Firebase credentials, live traffic feed, or alert publisher. The hosted synthetic AI request failed closed. Four alert cards are simulation previews.
+- *Is this connected to real traffic or alerts?* No. The UI/API is deployed. Firebase Admin/Auth are configured, but no officer account or live Firestore operation is verified. Maps/Routes, a live traffic feed, and an alert publisher are unavailable. The hosted synthetic AI request failed closed. Four alert cards are simulation previews.
 - *How does it handle conflicting or fabricated evidence?* Conflicting reports remain separate unverified claims; exact duplicates within 15 minutes are not counted twice; unknown evidence IDs stop downstream decisions. Only authorized police verification and pin confirmation can unlock route requests, and an authorized human review is required before an incident alert can be approved.
 
-**Limitations:** Hosted UI/API is deployed, but hosted AI has not succeeded: one synthetic request failed at the first Gateway handoff and downstream agents stopped. One real local Ollama inference succeeded on the exact bundled synthetic fixture; it does not verify hosted Gemini or other external services. Google Maps/Routes, Firebase and Gemini credentials are not configured; there is no independent traffic feed or alert dispatch. Duplicate matching is exact normalized equality within 15 minutes, not fuzzy clustering. Source-ID validation checks provenance references but cannot guarantee every model sentence is semantically true; human review remains necessary. Current route acceptance is limited to a successful live API response; automated tests use mocks.
+**Limitations:** Hosted UI/API is deployed, but hosted AI has not succeeded: one synthetic request failed at the first Gateway handoff and downstream agents stopped. One real local Ollama inference succeeded on the exact bundled synthetic fixture; it does not verify hosted Gemini or other external services. Firebase Admin/Auth are configured, but no officer account/claims or live Firestore operation has been verified. Google Maps/Routes credentials, independent traffic feeds and alert dispatch are unavailable. Duplicate matching is exact normalized equality within 15 minutes, not fuzzy clustering. Source-ID validation checks provenance references but cannot guarantee every model sentence is semantically true; human review remains necessary. Current route acceptance is limited to a successful live API response; automated tests use mocks.
 
 ### Hosted-mode browser smoke (local mocks)
 
