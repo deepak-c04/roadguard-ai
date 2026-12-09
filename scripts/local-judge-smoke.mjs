@@ -142,12 +142,13 @@ try {
   add('11. Traffic-police authentication and verification gate', operatorSignInDisabled && await verificationButton.isDisabled() && await pin.isDisabled() && anonymousVerify.status() === 401,
     { operatorSignInDisabled: true, verifyControlDisabled: true, pinConfirmationDisabled: true, anonymousApiStatus: anonymousVerify.status(), reason: (await anonymousVerify.json()).detail })
 
-  const publicApprovalPromise = page.waitForResponse(response => response.url().includes(`/api/incidents/${incident.id}/approve-alerts`) && response.request().method() === 'POST')
-  await page.getByRole('button', { name: 'Review & approve' }).click()
-  const publicApproval = await publicApprovalPromise
+  const blockedApprovalButton = page.getByRole('button', { name: 'Review blocked' })
+  const reviewBlockedInUi = await blockedApprovalButton.isDisabled()
+    && await page.getByText(/Public incidents need traffic-police verification and a passing specialist\/safety review before approval/).isVisible()
+  const publicApproval = await page.request.post(`${api}/api/incidents/${incident.id}/approve-alerts`, { data: { approved: true } })
   const approvalError = await publicApproval.json()
-  add('12. Anonymous public alert approval is rejected', publicApproval.status() === 401,
-    { http: publicApproval.status(), reason: approvalError.detail, externalDispatch: false, authorizedUnverifiedStatusCoveredByBackendTests: 409 })
+  add('12. Failed review blocks UI approval and public endpoint requires authorization', reviewBlockedInUi && publicApproval.status() === 401,
+    { uiButtonDisabled: await blockedApprovalButton.isDisabled(), http: publicApproval.status(), reason: approvalError.detail, externalDispatch: false, authorizedUnverifiedStatusCoveredByBackendTests: 409 })
 
   const reportButton = page.getByRole('button', { name: /Run demo flow/ })
   const demoResponsePromise = page.waitForResponse(response => response.url() === `${api}/api/demo/run` && response.request().method() === 'POST')

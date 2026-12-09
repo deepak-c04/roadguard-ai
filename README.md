@@ -94,6 +94,8 @@ npm run build
 
 The suite combines 20 workflow checks, 18 serverless-adapter checks, 18 synthetic adversarial/race checks and 7 local Ollama adapter checks (63 total). It covers Firebase login gating, traffic-police-only rejection, no-secret/no-network behavior, request-scoped Vercel OIDC, fixed model/provider routing and output bounds, synthetic-only hosted AI, exclusion of Google ADK from Vercel runtime dependencies and the hosted demo path, no-retry/no-fallback handling when a provider fails, local loopback and exact-fixture enforcement, the full local adapter path with mocked HTTP, database migration/error fail-closed behavior, shared quota logic, evidence provenance, duplicate intake under concurrency, route response freshness, timeout handling, idempotent actions, approval bypass and report/evidence revision binding. External-service boundaries are mocked in the automated suite. The hosted synthetic request failed at its first AI handoff. The first local attempt hit the missing-fingerprint preflight defect before HTTP; after fixing it, exactly one local synthetic inference succeeded. That run remained unverified, with zero Routes requests and no alert publication.
 
+Run `npm run smoke:ui-controls` to check the navigation and approval controls with a local mocked API. It confirms the help section opens on desktop and mobile, failed/gated public incidents cannot be approved, and a synthetic demo can still record a simulation-only approval. The smoke makes no AI, database, or external-service calls.
+
 ### Local judge walkthrough
 
 For an isolated browser run, start FastAPI with a fresh local SQLite file and no cloud credentials. Run the API and Vite in separate terminals; use a third terminal for the browser smoke:

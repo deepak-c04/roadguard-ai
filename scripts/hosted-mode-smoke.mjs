@@ -27,7 +27,7 @@ const featureNames = [
   'Traffic map', 'Alternative routes', 'Alert channels', 'Incident resolution',
   'Duplicate assistance', 'Incident records / API',
 ]
-const featureCards = page.locator('.feature-card')
+const featureCards = page.locator('#feature-availability .feature-card')
 if (await featureCards.count() !== featureNames.length) throw new Error(`Expected ${featureNames.length} visible feature cards, got ${await featureCards.count()}`)
 for (const name of featureNames) {
   const card = featureCards.filter({ has: page.getByText(name, { exact: true }) })
