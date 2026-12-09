@@ -203,6 +203,13 @@ function App() {
   const latestDemoFailure = latestDemo?.trace?.find(step => step.kind === 'specialist handoff' && step.state === 'blocked' && /failed \(/i.test(step.observation))
   const latestOllamaSuccess = latestDemo?.mode === 'local_ai_synthetic_demo'
   const latestOllamaFailure = latestDemo?.mode === 'local_ollama_failed' || latestDemo?.mode === 'local_ollama_blocked'
+  const hasConfiguredService = ['gemini', 'vercel_ai_gateway', 'local_ollama', 'maps', 'firebase', 'firebase_auth_login']
+    .some(name => health?.services?.[name] === true)
+  const overviewServiceLabel = health?.hosted
+    ? hasConfiguredService ? 'HOSTED DEMO · PARTIAL SERVICES CONFIGURED · CALLS UNVERIFIED' : 'HOSTED DEMO · SERVICES NOT CONFIGURED'
+    : health?.mode === 'live_credentials_configured'
+      ? 'CREDENTIALS CONFIGURED · CALLS UNVERIFIED'
+      : hasConfiguredService ? 'DEMO MODE · PARTIAL SERVICES CONFIGURED' : 'DEMO MODE · SERVICES NOT CONFIGURED'
   const gatewayStatus = latestOllamaSuccess
     ? '1 local inference · 5 rule-based follow-ups'
     : latestOllamaFailure
@@ -257,7 +264,7 @@ function App() {
     {menuOpen && <button className="mobile-scrim" aria-label="Close menu" tabIndex={-1} onClick={closeMenu} />}
     <main className="main-content">
       <header className="topbar"><div className="crumb"><button ref={menuButtonRef} className="icon-btn menu-toggle" aria-label="Open navigation menu" aria-expanded={menuOpen} aria-controls="operator-navigation" onClick={openMenu}><Menu size={19}/></button><span>Operations</span><span className="slash">/</span><b>{health?.hosted ? 'Synthetic demo' : 'Local overview'}</b></div><div className="top-actions"><div className="system-status"><span className="pulse-dot"/> {health?.hosted ? 'HOSTED DEMO · STATUS ONLY' : health?.mode === 'live_credentials_configured' ? 'SERVICES CONFIGURED' : 'DEMO MODE · API ONLINE'}</div><button className="icon-btn notifications" onClick={() => notify('No new notifications')} aria-label="Notifications"><Bell size={18}/><i/></button><div className="top-avatar">OP</div></div></header>
-      <section className="page-heading" id="overview"><div><div className="eyebrow"><span className="live-indicator"/> {health?.mode === 'live_credentials_configured' ? 'CREDENTIALS CONFIGURED · CALLS UNVERIFIED' : 'DEMO MODE · SERVICES NOT CONFIGURED'} <span className="sep">·</span> SYNTHETIC DATA</div><h1>Incident command</h1><p>Coordinate response with verified information and human oversight.</p></div><div className="heading-actions"><button className="btn btn-secondary" disabled={health?.hosted} onClick={openReport}><FileText size={16}/> {health?.hosted ? 'Report intake disabled' : 'Report Accident'}</button><button className="btn btn-primary" disabled={busy} onClick={runDemo}><RefreshCw size={15} className={busy ? 'spin' : ''}/> {busy ? 'Running workflow…' : 'Run demo flow'}</button></div></section>
+      <section className="page-heading" id="overview"><div><div className="eyebrow"><span className="live-indicator"/> {overviewServiceLabel} <span className="sep">·</span> SYNTHETIC DATA</div><h1>Incident command</h1><p>Coordinate response with verified information and human oversight.</p></div><div className="heading-actions"><button className="btn btn-secondary" disabled={health?.hosted} onClick={openReport}><FileText size={16}/> {health?.hosted ? 'Report intake disabled' : 'Report Accident'}</button><button className="btn btn-primary" disabled={busy} onClick={runDemo}><RefreshCw size={15} className={busy ? 'spin' : ''}/> {busy ? 'Running workflow…' : 'Run demo flow'}</button></div></section>
       <div className="notice-bar"><div className="notice-icon"><Shield size={16}/></div><div><b>Safety controls active</b><span>Every official alert requires authorized human approval. Demo channels are simulated.</span></div><span className="notice-state">ENFORCED</span></div>
       {health?.hosted && <div className="demo-warning hosted-demo-notice"><AlertTriangle size={16}/><span><b>Hosted AI is synthetic-demo only.</b> The NVIDIA Free endpoint logs prompts and outputs and is not for sensitive or production use. Only the built-in sample may be sent; real report intake is disabled.</span></div>}
       {error && <div className="error-banner"><AlertTriangle size={17}/><span>{error}</span><button onClick={() => setError('')}><X size={16}/></button></div>}

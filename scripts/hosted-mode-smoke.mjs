@@ -19,7 +19,26 @@ await page.route('**/*', async route => {
   await route.continue()
 })
 
+await page.route(`${base}/api/health`, route => route.fulfill({
+  status: 200,
+  contentType: 'application/json',
+  body: JSON.stringify({
+    ok: true, mode: 'demo', hosted: true,
+    services: { gemini: false, vercel_ai_gateway: true, local_ollama: false, maps: false, firebase: true, firebase_auth_login: true },
+  }),
+}))
+await page.goto(base, { waitUntil: 'networkidle' })
+const overviewStatus = page.locator('.page-heading .eyebrow')
+await overviewStatus.waitFor({ state: 'visible' })
+if (!/HOSTED DEMO · PARTIAL SERVICES CONFIGURED · CALLS UNVERIFIED/.test(await overviewStatus.innerText())) {
+  throw new Error(`Overview status did not reflect partial configuration: ${await overviewStatus.innerText()}`)
+}
+await page.unroute(`${base}/api/health`)
+
 const response = await page.goto(base, { waitUntil: 'networkidle' })
+if (!/HOSTED DEMO · SERVICES NOT CONFIGURED/.test(await page.locator('.page-heading .eyebrow').innerText())) {
+  throw new Error('Overview status did not reflect the credential-cleared mock environment')
+}
 const privacy = page.locator('.hosted-demo-notice')
 await privacy.waitFor({ state: 'visible' })
 const featureNames = [
